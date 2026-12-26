@@ -5,7 +5,7 @@ use crate::music::{self, Stem};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Sfx {
     Thud,
     Boom,
@@ -13,6 +13,12 @@ pub enum Sfx {
     Suck,
     Trombone,
     Pop,
+    Kazoo,
+    Blip,
+    Clack,
+    Stab,
+    Braam,
+    Crunch,
 }
 
 struct Voice {
@@ -155,7 +161,38 @@ impl Voice {
             self.phase = (self.phase + f * self.pitch * dt).fract();
             self.phase
         };
+        // Cheap chord: saws straight from the clock, no phase bookkeeping needed.
+        let chord = |notes: &[f32]| notes.iter().map(|f| (t * f).fract() * 2.0 - 1.0).sum::<f32>() / notes.len() as f32;
         match self.kind {
+            Sfx::Crunch => {
+                self.low += (noise - self.low) * 0.3;
+                let grit = if (t * 95.0 * self.pitch).fract() < 0.45 { 1.0 } else { 0.25 };
+                self.low * grit * (-28.0 * t).exp() * 1.5
+            }
+            Sfx::Kazoo => {
+                let p = osc(290.0 + 60.0 * (t * 9.0).min(1.0) + 9.0 * (t * TAU * 7.0).sin());
+                self.low += ((if p < 0.3 { 1.0 } else { -0.45 }) + noise * 0.15 - self.low) * 0.35;
+                self.low * (t * 60.0).min(1.0) * (1.0 - t / 0.22).max(0.0) * 0.5
+            }
+            Sfx::Blip => {
+                let p = osc(if t < 0.04 { 660.0 } else { 990.0 });
+                (if p < 0.5 { 0.4 } else { -0.4 }) * (1.0 - t / 0.11).max(0.0)
+            }
+            Sfx::Clack => {
+                // Down, and back up.
+                let hit = |at: f32, g: f32| if t > at { (-220.0 * (t - at)).exp() * g } else { 0.0 };
+                self.low += (noise - self.low) * 0.5;
+                let p = osc(1900.0);
+                (self.low * 1.6 + (p * TAU).sin() * 0.3) * (hit(0.0, 1.0) + hit(0.07, 0.5))
+            }
+            Sfx::Stab => {
+                self.low += (chord(&[73.4, 146.8, 220.0, 293.7, 349.2, 440.0, 587.3]) - self.low) * (0.08 + 0.5 * (-9.0 * t).exp());
+                self.low * (-6.0 * t).exp() * 2.2
+            }
+            Sfx::Braam => {
+                self.low += ((chord(&[36.7, 36.9, 73.4, 73.9, 110.0]) * 4.0).tanh() - self.low) * (0.02 + 0.25 * (-2.0 * t).exp());
+                self.low * (t * 25.0).min(1.0) * (1.0 - t / 2.2).max(0.0) * 1.6
+            }
             Sfx::Thud => {
                 let p = osc(55.0 + 130.0 * (-35.0 * t).exp());
                 (p * TAU).sin() * (-20.0 * t).exp() * 0.8 + noise * (-160.0 * t).exp() * 0.25

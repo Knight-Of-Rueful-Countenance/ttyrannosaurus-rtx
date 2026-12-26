@@ -1,12 +1,14 @@
 //! Physics for text. Written with a straight face.
 use crate::audio::{Audio, Sfx};
 use crate::gpu::{Globals, Instance};
-use crate::mesh::{Library, CUBE, METEOR, REX};
+use crate::mesh::{Library, CHIPS, COOKIE, CUBE, METEOR, REX};
+use crate::meta::{Kind, Meta, Sale, Stat, Ware, AD_REWARD, ITEMS, PULL_COST, QUESTS, RARITY, SHOP, TIERS, UPGRADES};
 use crate::term::Term;
 use glam::{vec3, vec4, EulerRot, Mat4, Quat, Vec3};
+use std::collections::VecDeque;
 use std::f32::consts::{PI, TAU};
 
-pub const MATERIALS: [&str; 5] = ["CHROME", "GOLD", "GLASS", "MEAT", "SENSIBLE MATTE"];
+pub const MATERIALS: [&str; 8] = ["CHROME", "GOLD", "GLASS", "MEAT", "SENSIBLE MATTE", "CHEESE", "LAVA", "HOLOGRAM"];
 const MAX_DEBRIS: usize = 7000;
 const FALL_TIME: f32 = 0.15;
 const IDLE_AFTER: f32 = 45.0;
@@ -89,11 +91,60 @@ struct Popup {
     color: [f32; 3],
 }
 
+/// An amber egg, about to disappoint someone.
+struct Reveal {
+    t: f32,
+    item: usize,
+    refund: Option<u64>,
+}
+const HATCH: f32 = 1.5;
+
+struct Ad {
+    t: f32,
+    which: usize,
+    /// The close button, and where it is running to.
+    x: Vec3,
+    x_goal: Vec3,
+    dodges: u32,
+}
+const AD_LEN: f32 = 15.0;
+/// After this many dodges the close button is too tired to run.
+const AD_STAMINA: u32 = 5;
+const PANEL_Z: f32 = 4.0;
+// (title, tagline). None of these exist. Please do not make them.
+const ADS: [(&str, &str); 5] = [
+    ("MERGE CONFLICT SAGA", "ONLY 1% CAN REACH THE MAIN BRANCH"),
+    ("IDLE DAEMON TYCOON", "HE FORKED. YOU WON'T BELIEVE THE CHILD PROCESS"),
+    ("SUDOKU BUT WITH SUDO", "MY IQ IS 200 AND I AM ROOT"),
+    ("DINO DENTIST 3D", "WHY ARE THE ARMS SO SMALL? SATISFYING ASMR"),
+    ("REGEX CRUSH", "DOCTORS HATE THIS ONE BACKREFERENCE"),
+];
+
 pub struct Sim {
     pub rows: usize,
     pub cols: usize,
     pub calm: bool,
     pub material: usize,
+    pub meta: Meta,
+    popups: VecDeque<(String, [f32; 3])>,
+    toast: Option<(String, f32)>,
+    reveal: Option<Reveal>,
+    ad: Option<Ad>,
+    pass_open: bool,
+    pub shop_open: bool,
+    shop_sel: usize,
+    /// 0 = stuff, 1 = cookie upgrades
+    shop_tab: usize,
+    /// Recoil after a click, 1 down to 0.
+    cookie_hit: f32,
+    /// Seconds until the next golden cookie; negative while one is out.
+    golden: f32,
+    /// "+0.2" texts drifting off the cookie.
+    floaters: Vec<(String, Vec3, f32)>,
+    mouse: [f32; 2],
+    view: (Mat4, Vec3),
+    in_vim: u8,
+    day_t: f32,
     pub hud: String,
     cw: f32,
     cells: Vec<Cell>,
@@ -148,17 +199,34 @@ fn color(c: vt100::Color, bold: bool) -> Option<[f32; 3]> {
 }
 const FG: [f32; 3] = [0.72, 0.82, 1.0];
 const FIRE: [f32; 3] = [1.0, 0.25, 0.03];
+const RARITY_COLORS: [[f32; 3]; 4] = [[0.55, 0.6, 0.7], [0.1, 0.45, 1.0], [0.75, 0.12, 1.0], [1.0, 0.6, 0.05]];
 const BAD_WORDS: [&str; 9] = [
     "error", "exception", "not recognized", "command not found", "fatal:", "failed", "panicked", "traceback", "cannot find",
 ];
 
 impl Sim {
-    pub fn new(cw: f32) -> Self {
+    pub fn new(cw: f32, meta: Meta) -> Self {
         Sim {
             rows: 0,
             cols: 0,
             calm: false,
-            material: 0,
+            material: meta.material,
+            meta,
+            popups: VecDeque::new(),
+            toast: None,
+            reveal: None,
+            ad: None,
+            pass_open: false,
+            shop_open: false,
+            shop_sel: 0,
+            shop_tab: 0,
+            cookie_hit: 0.0,
+            golden: 240.0,
+            floaters: vec![],
+            mouse: [-1.0; 2],
+            view: (Mat4::IDENTITY, Vec3::Z * 40.0),
+            in_vim: 0,
+            day_t: 0.0,
             hud: String::new(),
             cw,
             cells: vec![],
@@ -201,6 +269,321 @@ impl Sim {
     pub fn popup(&mut self, text: &str, color: [f32; 3]) {
         if !self.calm {
             self.popup = Some(Popup { text: text.into(), t: 0.0, color });
+        }
+    }
+
+    /// Like popup, but waits its turn.
+    fn popup_later(&mut self, text: String, color: [f32; 3]) {
+        if !self.calm && self.popups.len() < 4 {
+            self.popups.push_back((text, color));
+        }
+    }
+
+    /// Fossil Pull.
+    pub fn pull(&mut self, audio: &Audio) {
+        if self.calm || self.reveal.is_some() {
+            return;
+        }
+        self.close_panels();
+        match self.meta.pull() {
+            Some(p) => {
+                self.popup = None;
+                self.reveal = Some(Reveal { t: 0.0, item: p.item, refund: p.refund });
+                audio.play(Sfx::Suck, 1.3);
+            }
+            None => {
+                self.popup(&format!("{PULL_COST} AMBER, PLEASE"), FIRE);
+                audio.play(Sfx::Trombone, 1.0);
+            }
+        }
+    }
+
+    pub fn show_ad(&mut self) {
+        if !self.calm && self.ad.is_none() && self.reveal.is_none() {
+            self.close_panels();
+            let which = (self.rng.f() * ADS.len() as f32) as usize % ADS.len();
+            let (w, h) = self.panel_half();
+            let x = vec3(w - 0.8, h - 0.8, PANEL_Z + 0.5);
+            self.ad = Some(Ad { t: 0.0, which, x, x_goal: x, dodges: 0 });
+        }
+    }
+
+    pub fn toggle_pass(&mut self) {
+        if !self.calm {
+            let open = !self.pass_open;
+            self.close_panels();
+            self.pass_open = open;
+        }
+    }
+
+    pub fn toggle_shop(&mut self) {
+        if !self.calm {
+            let open = !self.shop_open;
+            self.close_panels();
+            self.shop_open = open;
+        }
+    }
+
+    fn close_panels(&mut self) {
+        (self.ad, self.pass_open, self.shop_open) = (None, false, false);
+    }
+
+    pub fn shop_move(&mut self, d: isize) {
+        self.shop_sel = (self.shop_sel + self.shop_len() * 2).wrapping_add_signed(d) % self.shop_len();
+    }
+
+    pub fn shop_flip(&mut self) {
+        (self.shop_tab, self.shop_sel) = (1 - self.shop_tab, 0);
+    }
+
+    fn shop_len(&self) -> usize {
+        if self.shop_tab == 0 { SHOP.len() } else { UPGRADES.len() }
+    }
+
+    fn cookie_pos(&self) -> Vec3 {
+        vec3(self.cols as f32 * self.cw / 2.0 - 0.9, -(self.rows as f32) / 2.0 - 0.7, 0.5)
+    }
+
+    fn is_golden(&self) -> bool {
+        self.golden < 0.0
+    }
+
+    /// Returns false if the mouse was somewhere more productive.
+    fn click_cookie(&mut self, audio: &Audio) -> bool {
+        let p = self.cookie_pos();
+        if self.calm || self.mouse_at(p.z).distance(p) > 0.95 {
+            return false;
+        }
+        let gold = self.is_golden();
+        let x = self.meta.click_cookie(gold);
+        self.cookie_hit = 1.0;
+        let j = self.rng.s() * 0.6;
+        let text = if x < 100.0 { format!("+{x:.1}") } else { format!("+{}", commas(x as u64)) };
+        if self.floaters.len() < 24 {
+            self.floaters.push((text, p + vec3(j, 0.9, 0.6), 0.0));
+        }
+        self.sparks(p + Vec3::Z * 0.4, if gold { 200 } else { 6 }, if gold { 14.0 } else { 4.0 }, [0.7, 0.35, 0.1]);
+        audio.play(Sfx::Crunch, 0.85 + self.rng.f() * 0.4);
+        if gold {
+            self.golden = 240.0 + 360.0 * self.rng.f();
+            self.shock(p, 1.5);
+            self.popup("GOLDEN COOKIE", [1.0, 0.65, 0.08]);
+            audio.play(Sfx::Stab, 1.5);
+        }
+        true
+    }
+
+    /// Centre height and size of a shop row.
+    fn shop_row(&self, i: usize) -> (f32, f32) {
+        let (_, h) = self.panel_half();
+        let row = h * 1.32 / SHOP.len() as f32;
+        (h * 0.44 - i as f32 * row, row)
+    }
+
+    pub fn shop_buy(&mut self, audio: &Audio) {
+        if self.shop_tab == 1 {
+            match self.meta.buy_upgrade(self.shop_sel) {
+                Sale::TooPoor(days) => self.too_poor(days, audio),
+                _ => {
+                    // No fanfare: these are meant to be bought by the dozen.
+                    self.cookie_hit = 1.0;
+                    audio.play(Sfx::Pop, 0.8);
+                    audio.play(Sfx::Crunch, 0.7);
+                }
+            }
+            return;
+        }
+        let it = &SHOP[self.shop_sel];
+        match self.meta.shop(self.shop_sel) {
+            Sale::Bought => {
+                self.close_panels();
+                self.popup(if it.price >= 1_000_000 { "WAS IT WORTH IT" } else { "SOLD" }, [1.0, 0.6, 0.1]);
+                self.sparks(vec3(0.0, 0.0, 5.0), 300, 14.0, [1.0, 0.6, 0.1]);
+                self.earthquake(0.8);
+                audio.play(Sfx::Boom, 1.2);
+                audio.play(Sfx::Stab, 1.0);
+            }
+            Sale::Equipped => self.meta.toasts.push_back(format!("EQUIPPED {}", it.name)),
+            Sale::Removed => self.meta.toasts.push_back(format!("REMOVED {}", it.name)),
+            Sale::TooPoor(days) => self.too_poor(days, audio),
+        }
+        // Let them hear what they paid for.
+        if self.meta.using(self.shop_sel) {
+            if let Ware::Clack(Some(s)) = it.ware {
+                audio.play(s, 1.0);
+            }
+        }
+    }
+
+    fn too_poor(&mut self, days: u64, audio: &Audio) {
+                let eta = if days >= 730 { format!("{} YEARS", days / 365) } else { format!("{days} DAY{}", if days == 1 { "" } else { "S" }) };
+                self.popup(&format!("COME BACK IN {eta}"), FIRE);
+                audio.play(Sfx::Trombone, 1.0);
+    }
+
+    /// Close whatever is in the way. Always works, unlike the X.
+    pub fn dismiss(&mut self) {
+        if self.ad.take().is_some() {
+            self.meta.toasts.push_back("AD SKIPPED. OUR SPONSORS ARE CRYING.".into());
+        }
+        self.close_panels();
+        self.popups.clear();
+        self.popup = None;
+    }
+
+    fn end_ad(&mut self) {
+        self.ad = None;
+        self.meta.amber += AD_REWARD;
+        self.meta.toasts.push_back(format!("THANKS FOR WATCHING: +{AD_REWARD} AMBER"));
+    }
+
+    /// Half width and height of an overlay panel.
+    fn panel_half(&self) -> (f32, f32) {
+        (self.cols as f32 * self.cw * 0.40, self.rows as f32 * 0.38)
+    }
+
+    pub fn set_mouse(&mut self, uv: [f32; 2]) {
+        self.mouse = uv;
+    }
+
+    /// Where the mouse touches the plane that overlays live on.
+    fn mouse_at(&self, z: f32) -> Vec3 {
+        let (inv, eye) = self.view;
+        let far = inv.project_point3(vec3(self.mouse[0] * 2.0 - 1.0, 1.0 - self.mouse[1] * 2.0, 1.0));
+        let d = far - eye;
+        eye + d * ((z - eye.z) / d.z)
+    }
+
+    pub fn click(&mut self, audio: &Audio) {
+        let (_, h) = self.panel_half();
+        let m = self.mouse_at(PANEL_Z + 0.5);
+        if self.click_cookie(audio) {
+            return;
+        }
+        let button = m.x.abs() < 6.0 && (m.y + h - 1.4).abs() < 1.0;
+        if let Some(ad) = &self.ad {
+            if ad.x.distance(m) < 1.1 {
+                self.end_ad();
+            } else if button {
+                self.popup("THERE IS NO GAME", FIRE);
+                audio.play(Sfx::Trombone, 1.1);
+            }
+        } else if self.shop_open {
+            let m = self.mouse_at(PANEL_Z);
+            if (m.y - h * 0.57).abs() < h * 0.05 {
+                return self.shop_flip();
+            }
+            let hit = (0..self.shop_len()).find(|i| {
+                let (y, row) = self.shop_row(*i);
+                (m.y - y).abs() < row / 2.0 && m.x.abs() < self.panel_half().0
+            });
+            if let Some(i) = hit {
+                self.shop_sel = i;
+                self.shop_buy(audio);
+            }
+        } else if self.pass_open && button {
+            self.popup("NO. GO OUTSIDE.", FIRE);
+            audio.play(Sfx::Trombone, 0.9);
+        }
+    }
+
+    fn step_meta(&mut self, dt: f32, audio: &Audio) {
+        self.meta.bake(dt);
+        self.cookie_hit = (self.cookie_hit - dt * 6.0).max(0.0);
+        self.golden -= dt;
+        if self.golden < -13.0 {
+            self.golden = 240.0 + 360.0 * self.rng.f(); // too slow
+        }
+        self.floaters.retain_mut(|f| {
+            f.1.y += dt * 2.6;
+            f.2 += dt;
+            f.2 < 0.9
+        });
+        self.day_t -= dt;
+        if self.day_t < 0.0 {
+            self.day_t = 1.0;
+            self.meta.check_day();
+            self.meta.autosave();
+        }
+        for c in std::mem::take(&mut self.meta.cues) {
+            if !self.calm {
+                audio.play(c, 1.0);
+            }
+        }
+        if let Some(a) = self.meta.announce.take() {
+            self.popup_later(a, [1.0, 0.6, 0.1]);
+        }
+        if self.calm {
+            self.meta.toasts.clear();
+            self.toast = None;
+            return;
+        }
+        if self.popup.is_none() && self.reveal.is_none() {
+            if let Some((t, c)) = self.popups.pop_front() {
+                self.popup(&t, c);
+            }
+        }
+        if let Some(t) = &mut self.toast {
+            t.1 += dt;
+        }
+        if self.toast.as_ref().is_none_or(|t| t.1 > 2.4) {
+            self.toast = self.meta.toasts.pop_front().map(|t| (t, 0.0));
+        }
+
+        if let Some(r) = &mut self.reveal {
+            r.t += dt;
+            self.shake = self.shake.max(0.25 * r.t);
+            if r.t >= HATCH {
+                let (item, refund) = (r.item, r.refund);
+                self.reveal = None;
+                self.hatch(item, refund, audio);
+            }
+        }
+
+        let m = self.mouse_at(PANEL_Z + 0.5);
+        let (w, h) = self.panel_half();
+        let (rx, ry) = (self.rng.s(), self.rng.s());
+        if let Some(ad) = &mut self.ad {
+            ad.t += dt;
+            if ad.dodges < AD_STAMINA && ad.x.distance(m) < 2.2 && ad.x.distance(ad.x_goal) < 0.5 {
+                ad.dodges += 1;
+                // Flee to the half of the ad the mouse is not in.
+                ad.x_goal.x = -m.x.signum() * (0.25 + 0.65 * rx.abs()) * w;
+                ad.x_goal.y = ry * (h - 1.0);
+                audio.play(Sfx::Pop, 1.4);
+                if ad.dodges == AD_STAMINA {
+                    self.meta.toasts.push_back("OK FINE, CLICK IT".into());
+                }
+            }
+            ad.x = ad.x.lerp(ad.x_goal, 1.0 - (-14.0 * dt).exp());
+            if ad.t > AD_LEN {
+                self.end_ad();
+            }
+        }
+    }
+
+    fn hatch(&mut self, item: usize, refund: Option<u64>, audio: &Audio) {
+        let it = &ITEMS[item];
+        let col = RARITY_COLORS[it.rarity];
+        self.meta.equip(item);
+        self.material = self.meta.material;
+        let p = vec3(0.0, 0.0, 5.0);
+        self.sparks(p, 120 + 160 * it.rarity, 9.0 + 5.0 * it.rarity as f32, col);
+        self.shock(p, 0.8 + 0.5 * it.rarity as f32);
+        self.kick(p, 6.0 + 4.0 * it.rarity as f32, 6.0 + 7.0 * it.rarity as f32);
+        self.shake = 0.4 + 0.4 * it.rarity as f32;
+        self.popup(it.name, col);
+        self.meta.toasts.push_front(match refund {
+            Some(r) => format!("{} DUPLICATE: +{r} AMBER", RARITY[it.rarity]),
+            None => format!("NEW {}! {} PULLS TO GUARANTEED LEGENDARY", RARITY[it.rarity], self.meta.pity_left()),
+        });
+        audio.play(if it.rarity == 0 { Sfx::Pop } else { Sfx::Boom }, 1.2);
+        if it.rarity >= 2 {
+            audio.play(Sfx::Roar, 0.8);
+        }
+        if it.rarity == 3 {
+            self.hole = 2.2;
+            self.disco = 2.5;
         }
     }
 
@@ -313,6 +696,28 @@ impl Sim {
         }
         let (cr, cc) = screen.cursor_position();
         self.cursor = (cr as usize, cc as usize, !screen.hide_cursor());
+        if lib.comic != self.meta.comic {
+            // Reload every letter in the new font.
+            lib.comic = self.meta.comic;
+            for c in &mut self.cells {
+                c.mesh = lib.glyph(c.ch);
+            }
+            self.earthquake(0.6);
+        }
+        let alt = screen.alternate_screen();
+        if alt {
+            // Somebody is trying to work in a full-screen app. Even we have limits.
+            self.close_panels();
+        }
+        self.in_vim = match (self.in_vim, alt) {
+            (1, true) => 2,
+            (2, false) => {
+                self.meta.bump(Stat::VimEscapes);
+                self.popup("YOU ESCAPED VIM", [0.2, 1.0, 0.35]);
+                0
+            }
+            (s, _) => s,
+        };
         let bells = term.parser.callbacks().0;
         if bells != self.bells {
             self.bells = bells;
@@ -440,6 +845,9 @@ impl Sim {
                     }
                 }
             }
+            if failed {
+                self.meta.bump(Stat::Errors);
+            }
             if failed && self.fail_cd <= 0.0 && self.meteors.is_empty() {
                 self.fail_cd = 3.0;
                 self.shake = self.shake.max(0.5);
@@ -458,14 +866,19 @@ impl Sim {
         }
         self.idle = 0.0;
         self.rex_hop = 1.0;
+        self.meta.key();
         if backspace {
+            self.meta.bump(Stat::Regrets);
             self.combo = 0;
             self.rex_roar = self.rex_roar.max(0.35);
         } else {
             self.combo += 1;
             self.combo_t = 1.2;
             match self.combo {
-                50 => self.popup("KEYBOARD WARRIOR", hex(0x34e8ff)),
+                50 => {
+                    self.meta.bump(Stat::Combos);
+                    self.popup("KEYBOARD WARRIOR", hex(0x34e8ff))
+                }
                 100 => self.popup("TOUCH GRASS", hex(0x3dff7c)),
                 200 => self.popup("CARPAL TUNNEL SPEEDRUN", hex(0xf04dff)),
                 _ => {}
@@ -476,6 +889,21 @@ impl Sim {
     /// Purely decorative reactions to a command. The shell does the real work.
     pub fn on_enter(&mut self, line: &str, audio: &Audio) {
         self.idle = 0.0;
+        // First prompt terminator wins, so redirects later in the line are left alone.
+        let cmd = ["> ", "$ ", "# ", "% ", ">"].iter().find_map(|m| line.split_once(m).map(|x| x.1)).unwrap_or(line);
+        let cmd = cmd.trim().to_lowercase();
+        let first = cmd.split_whitespace().next().unwrap_or("");
+        if !first.is_empty() {
+            match first {
+                "clear" | "cls" | "clear-host" => self.meta.bump(Stat::Holes),
+                "rm" | "del" | "rmdir" | "rd" | "erase" | "remove-item" => self.meta.bump(Stat::Meteors),
+                _ => {}
+            }
+            self.in_vim = ["vim", "vi", "nvim"].contains(&first) as u8;
+            if self.meta.command() {
+                self.show_ad();
+            }
+        }
         if self.calm {
             return;
         }
@@ -483,10 +911,6 @@ impl Sim {
         self.shock(p, 0.6);
         self.rex_roar = 1.0;
         self.shake = self.shake.max(0.25);
-        // First prompt terminator wins, so redirects later in the line are left alone.
-        let cmd = ["> ", "$ ", "# ", "% ", ">"].iter().find_map(|m| line.split_once(m).map(|x| x.1)).unwrap_or(line);
-        let cmd = cmd.trim().to_lowercase();
-        let first = cmd.split_whitespace().next().unwrap_or("");
         match first {
             "" => return,
             "clear" | "cls" | "clear-host" => return self.black_hole(audio),
@@ -575,9 +999,18 @@ impl Sim {
             return [1.0, 0.25, 0.0];
         }
         let busy = (1.0 - self.idle / 12.0).max(0.0) * 0.2;
-        let drama = self.combo as f32 / 50.0 + self.shake * 0.5 + self.hole * 0.3 + self.meteors.len() as f32 * 0.4;
+        let drama = self.combo as f32 / 50.0 + self.shake * 0.5 + self.hole * 0.3 + self.meteors.len() as f32 * 0.4 + self.reveal.is_some() as u8 as f32;
         let hot = (busy + drama).min(1.0);
         [0.85, 0.6 + 0.35 * hot, 0.5 + 0.6 * hot]
+    }
+
+    pub fn add_meta_hud(&mut self) {
+        if self.calm {
+            self.hud = "CALM MODE".into();
+        } else {
+            let m = &self.meta;
+            self.hud += &format!("  {} AMBER  DAY {}  TIER {}", commas(m.amber), m.streak, m.tier());
+        }
     }
 
     pub fn toggle_calm(&mut self) {
@@ -586,6 +1019,9 @@ impl Sim {
             self.debris.clear();
             self.meteors.clear();
             self.popup = None;
+            self.popups.clear();
+            self.reveal = None;
+            self.close_panels();
             (self.hole, self.disco, self.shake, self.rex_roar, self.rex_dead) = (0.0, 0.0, 0.0, 0.0, 0.0);
             self.shocks = [(Vec3::ZERO, 9.0, 0.0); 4];
             for c in &mut self.cells {
@@ -606,6 +1042,7 @@ impl Sim {
 
     fn step(&mut self, dt: f32, audio: &Audio) {
         self.time += dt;
+        self.step_meta(dt, audio);
         self.idle += dt;
         self.hole = (self.hole - dt).max(0.0);
         self.disco = (self.disco - dt).max(0.0);
@@ -681,7 +1118,13 @@ impl Sim {
             self.kick(p, 1.3 * boost, 5.0 * boost);
             self.sparks(p - Vec3::Y * 0.3, (8.0 * boost) as usize, 6.0, col);
             self.shake = self.shake.max(0.10 * boost);
-            audio.play(Sfx::Thud, 0.9 + self.rng.f() * 0.25 + (self.combo as f32 * 0.004).min(0.5));
+            let sound = match self.meta.clack.map(|i| SHOP[i].ware) {
+                Some(Ware::Clack(s)) => s,
+                _ => Some(Sfx::Thud),
+            };
+            if let Some(s) = sound {
+                audio.play(s, 0.9 + self.rng.f() * 0.25 + (self.combo as f32 * 0.004).min(0.5));
+            }
         }
         for (p, h) in burning {
             if self.rng.f() < h * dt * 5.0 {
@@ -851,15 +1294,19 @@ impl Sim {
                 },
             );
         }
+        let skin = self.meta.meteor.and_then(|i| match ITEMS[i].kind {
+            Kind::Meteor(c) => lib.glyph(c),
+            _ => None,
+        });
         for m in self.meteors.iter().filter(|m| m.t > 0.0) {
             put(
                 &mut out,
-                METEOR,
+                skin.unwrap_or(METEOR),
                 Instance {
                     pos: m.from.lerp(m.target, m.t * m.t).into(),
                     mat: 4.0,
                     rot: Quat::from_euler(EulerRot::XYZ, m.t * 5.0, m.t * 7.0, 0.0).into(),
-                    scale: [1.7; 3],
+                    scale: if skin.is_some() { [4.5, 4.5, 9.0] } else { [1.7; 3] },
                     seed: 0.0,
                     color: [0.75, 0.2, 0.06],
                     glow: 1.1,
@@ -884,14 +1331,28 @@ impl Sim {
             let run = (self.time * 30.0).sin() * (self.rex_vel.x.abs() * 0.02).min(0.25);
             let breathe = if self.calm { 0.0 } else { (self.time * 3.0).sin() * 0.03 };
             let s = 1.4 + roar * 0.9;
+            let (mut color, mut glow, mut k) = ([0.12, 1.0, 0.25], 0.35, [1.0; 3]);
+            if let Some(Kind::Rex { color: c, glow: g, scale, rainbow }) = self.meta.rex.map(|i| ITEMS[i].kind) {
+                (color, glow, k) = (c, g, scale);
+                if rainbow {
+                    color = [0.0, 2.1, 4.2].map(|p: f32| 0.5 + 0.5 * (self.time * 5.0 + p).cos());
+                }
+            }
+            // Broken streak: he is not sleeping.
+            let dead = self.meta.lost.is_some() && !self.calm;
+            if dead {
+                (color, glow) = ([0.2, 0.22, 0.25], 0.05);
+            }
+            let (hop, roar, run, breathe) = if dead { (0.0, 0.0, 0.0, 0.0) } else { (hop, roar, run, breathe) };
+            let lie = if dead { Quat::from_rotation_z(PI * 0.5) } else { Quat::IDENTITY };
             out[REX as usize].push(Instance {
-                pos: (self.rex + vec3(0.12, 0.2 + hop + roar * 0.45 - flat * 0.6, roar * 0.8)).into(),
+                pos: (self.rex + vec3(0.12, 0.2 + (k[1] - 1.0) * 0.7 + hop + roar * 0.45 - flat * 0.6, roar * 0.8)).into(),
                 mat: 4.0,
-                rot: (Quat::from_rotation_y(self.rex_yaw - 0.35) * Quat::from_rotation_z(run + roar * 0.35)).into(),
-                scale: [s * (1.0 + flat * 0.8), s * (1.0 + breathe) * (1.0 - flat * 0.88), s],
+                rot: (Quat::from_rotation_y(self.rex_yaw - 0.35) * Quat::from_rotation_z(run + roar * 0.35) * lie).into(),
+                scale: [s * k[0] * (1.0 + flat * 0.8), s * k[1] * (1.0 + breathe) * (1.0 - flat * 0.88), s * k[2]],
                 seed: 0.0,
-                color: [0.12, 1.0, 0.25],
-                glow: 0.35 + roar * 0.8,
+                color,
+                glow: glow + roar * 0.8,
             });
         }
         // HUD
@@ -906,8 +1367,12 @@ impl Sim {
             let w = s.len() as f32 * self.cw * size;
             let hue = self.time * 5.0;
             let col = [0.0, 2.1, 4.2].map(|p: f32| 0.5 + 0.5 * (hue + p).cos());
-            self.text(&mut out, lib, &s, vec3(half - w / 2.0, y + size * 0.25, 0.4), size, Quat::from_rotation_z(0.05 * (self.time * 8.0).sin()), col, 0.9, 1.0);
+            self.text(&mut out, lib, &s, vec3(half - 2.2 - w / 2.0, y + size * 0.25, 0.4), size, Quat::from_rotation_z(0.05 * (self.time * 8.0).sin()), col, 0.9, 1.0);
         }
+        if !self.calm {
+            self.cookie(&mut out, lib);
+        }
+        self.overlays(&mut out, lib);
         if let Some(p) = &self.popup {
             let n = p.text.chars().count() as f32;
             let fit = (half * 2.0 * 0.8 / (n * self.cw)).min(self.rows as f32 * 0.22);
@@ -915,10 +1380,167 @@ impl Sim {
             let over = 1.0 + 0.35 * (-7.0 * p.t).exp() * (p.t * 22.0).cos();
             let gone = ((p.t - 1.4) / 0.3).clamp(0.0, 1.0);
             let rot = Quat::from_rotation_x((1.0 - k) * 3.0 + gone * 2.0) * Quat::from_rotation_y((self.time * 2.2).sin() * 0.28);
-            self.text(&mut out, lib, &p.text.clone(), vec3(0.0, gone * 6.0, 4.0), fit * 0.8 * k * over * (1.0 - gone), rot, p.color, 0.5, 0.0);
+            self.text(&mut out, lib, &p.text.clone(), vec3(0.0, gone * 6.0, 6.0), fit * 0.8 * k * over * (1.0 - gone), rot, p.color, 0.5, 0.0);
         }
         out.resize(lib.meshes.len(), vec![]);
         out
+    }
+
+    /// Text squeezed to fit `width`, centred.
+    fn fitted(&self, out: &mut Vec<Vec<Instance>>, lib: &mut Library, s: &str, at: Vec3, size: f32, width: f32, col: [f32; 3], glow: f32) {
+        let size = size.min(width / (s.chars().count().max(1) as f32 * self.cw));
+        self.text(out, lib, s, at, size, Quat::IDENTITY, col, glow, 4.0);
+    }
+
+    fn cookie(&self, out: &mut Vec<Vec<Instance>>, lib: &mut Library) {
+        let p = self.cookie_pos();
+        let near = self.mouse_at(p.z).distance(p) < 0.95;
+        let gold = self.is_golden();
+        let s = 0.72 * (1.0 - 0.28 * self.cookie_hit) * if near { 1.15 } else { 1.0 } * if gold { 1.25 + 0.1 * (self.time * 9.0).sin() } else { 1.0 };
+        let rot = Quat::from_euler(EulerRot::XYZ, -0.25, 0.45 * (self.time * 1.3).sin(), self.time * if gold { 3.0 } else { 0.4 });
+        let at = |pos: Vec3, rot: Quat, scale: f32, color: [f32; 3], glow: f32| Instance {
+            pos: pos.into(),
+            mat: 4.0,
+            rot: rot.into(),
+            scale: [scale; 3],
+            seed: 0.0,
+            color,
+            glow,
+        };
+        let (dough, chip) = if gold { ([1.0, 0.62, 0.05], [1.0, 0.9, 0.4]) } else { ([0.62, 0.33, 0.11], [0.06, 0.025, 0.012]) };
+        out[COOKIE as usize].push(at(p, rot, s, dough, if gold { 1.6 } else { 0.3 }));
+        out[CHIPS as usize].push(at(p, rot, s, chip, 0.1));
+        // The staff, doing laps.
+        let raptors = self.meta.ups[1].min(8);
+        for i in 0..raptors {
+            let a = self.time * 1.8 + i as f32 * TAU / raptors as f32;
+            let hop = (self.time * 12.0 + i as f32 * 2.0).sin().abs() * 0.1;
+            let pos = p + vec3(a.cos() * 1.05, -0.35 + hop, a.sin() * 1.0);
+            out[REX as usize].push(at(pos, Quat::from_rotation_y(if a.sin() > 0.0 { PI } else { 0.0 }), 0.42, [1.0, 0.45, 0.1], 0.4));
+        }
+        for (t, pos, age) in &self.floaters {
+            let k = 1.0 - age / 0.9;
+            self.text(out, lib, t, *pos, 0.85 * k.sqrt(), Quat::IDENTITY, [1.0, 0.65, 0.15], 0.9, 4.0);
+        }
+    }
+
+    fn overlays(&self, out: &mut Vec<Vec<Instance>>, lib: &mut Library) {
+        let (w, h) = self.panel_half();
+        let slab = |p: Vec3, s: [f32; 3], color: [f32; 3], glow: f32| Instance {
+            pos: p.into(),
+            mat: 4.0,
+            rot: Quat::IDENTITY.into(),
+            scale: s,
+            seed: 0.0,
+            color,
+            glow,
+        };
+        let z = PANEL_Z;
+        let (white, gold, dim) = ([0.75, 0.85, 1.0], [1.0, 0.6, 0.1], [0.35, 0.4, 0.55]);
+        let pulse = 1.0 + 0.06 * (self.time * 7.0).sin();
+        if let Some((t, age)) = &self.toast {
+            let slide = (1.0 - age * 6.0).max(0.0) + ((age - 2.1) * 4.0).max(0.0);
+            let y = -(self.rows as f32) / 2.0 + 0.35 - slide * 2.5;
+            let n = t.chars().count() as f32;
+            let size = (0.85f32).min(w * 1.7 / (n * self.cw));
+            out[CUBE as usize].push(slab(vec3(0.0, y, 1.0), [n * self.cw * size + 0.8, size + 0.25, 0.1], [0.05, 0.02, 0.09], 0.4));
+            self.fitted(out, lib, t, vec3(0.0, y, 1.3), size, w * 2.0, gold, 0.6);
+        }
+        if let Some(r) = &self.reveal {
+            // Tension.
+            let k = r.t / HATCH;
+            let j = (self.time * 60.0).sin() * 0.25 * k * k;
+            let col = RARITY_COLORS[if k > 0.6 { ITEMS[r.item].rarity } else { 0 }];
+            let egg = if k > 0.6 { col } else { [1.0, 0.45, 0.05] };
+            let s = 2.0 * (k * 5.0).min(1.0) + 0.8 * k;
+            out[METEOR as usize].push(Instance {
+                pos: vec3(j, j * 0.6, 5.0).into(),
+                mat: 4.0,
+                rot: Quat::from_euler(EulerRot::XYZ, 0.3 + j, self.time * (3.0 + 14.0 * k), j).into(),
+                scale: [s * 0.8, s * 1.1, s * 0.8],
+                seed: 0.0,
+                color: egg,
+                glow: 0.2 + 1.6 * k * k,
+            });
+        }
+        if self.ad.is_none() && !self.pass_open && !self.shop_open {
+            return;
+        }
+        out[CUBE as usize].push(slab(vec3(0.0, 0.0, z - 0.6), [w * 2.0 + 0.4, h * 2.0 + 0.4, 0.2], gold, 0.5));
+        out[CUBE as usize].push(slab(vec3(0.0, 0.0, z - 0.45), [w * 2.0, h * 2.0, 0.2], [0.02, 0.012, 0.05], 0.4));
+        let button = |out: &mut Vec<Vec<Instance>>, lib: &mut Library, s: &str| {
+            let y = -h + 1.4;
+            out[CUBE as usize].push(slab(vec3(0.0, y, z), [11.0f32.min(w * 1.8) * pulse, 1.7 * pulse, 0.5], [0.05, 0.75, 0.2], 0.4));
+            self.fitted(out, lib, s, vec3(0.0, y, z + 0.5), 1.05 * pulse, 10.0f32.min(w * 1.7), white, 0.8);
+        };
+        if let Some(ad) = &self.ad {
+            let (title, tag) = ADS[ad.which];
+            let hue = [0.0, 2.1, 4.2].map(|p: f32| 0.55 + 0.45 * (self.time * 4.0 + p).cos());
+            self.fitted(out, lib, title, vec3(0.0, h * 0.62, z + 0.2), 2.6 * pulse, w * 1.75, hue, 0.7);
+            self.fitted(out, lib, tag, vec3(0.0, h * 0.30, z), 1.0, w * 1.8, white, 0.5);
+            // The gameplay shown is not representative of anything.
+            let grow = (self.time * 2.5).sin().abs();
+            for (x, s, col, label) in [(-0.5, h * 0.22, [0.3, 0.32, 0.36], "LEVEL 1 INTERN"), (0.5, h * (0.3 + 0.14 * grow), [1.0, 0.3, 0.03], "LEVEL 99 SYSADMIN")] {
+                out[REX as usize].push(Instance {
+                    rot: Quat::from_rotation_y(-0.4 + 0.4 * (self.time * 3.0).sin()).into(),
+                    ..slab(vec3(x * w, -h * 0.10, z + 0.6), [s; 3], col, 0.5)
+                });
+                self.fitted(out, lib, label, vec3(x * w, -h * 0.42, z), 0.8, w * 0.8, dim, 0.7);
+            }
+            button(out, lib, "PLAY NOW");
+            let left = (AD_LEN - ad.t).ceil().max(0.0);
+            self.fitted(out, lib, &format!("REWARD IN {left}s   NOT A REAL GAME"), vec3(-w * 0.45, h - 0.6, z), 0.6, w, dim, 0.7);
+            let spin = ad.x.distance(ad.x_goal) * 2.0;
+            out[CUBE as usize].push(slab(ad.x - Vec3::Z * 0.2, [1.5, 1.5, 0.2], [0.6, 0.03, 0.05], 0.4));
+            self.text(out, lib, "X", ad.x + Vec3::Z * 0.1, 1.4, Quat::from_rotation_z(spin), white, 0.9, 4.0);
+        } else if self.shop_open {
+            let m = &self.meta;
+            self.fitted(out, lib, "YE OLDE AMBER SHOPPE", vec3(0.0, h * 0.84, z + 0.2), 1.8, w * 1.6, gold, 0.6);
+            self.fitted(out, lib, &format!("{} AMBER   {:.2}/S   {:.1}/CLICK", commas(m.amber), m.per_second(), m.per_click()), vec3(0.0, h * 0.70, z), 0.75, w * 1.6, white, 0.5);
+            let tabs = if self.shop_tab == 0 { "[ STUFF ]    COOKIE  " } else { "  STUFF    [ COOKIE ]" };
+            self.fitted(out, lib, tabs, vec3(0.0, h * 0.57, z), 0.75, w * 1.6, [0.9, 0.2, 0.8], 0.7);
+            for i in 0..self.shop_len() {
+                let (y, row) = self.shop_row(i);
+                let sel = i == self.shop_sel;
+                if self.shop_tab == 1 {
+                    let u = &UPGRADES[i];
+                    let cost = m.upgrade_cost(i);
+                    let gives = if u.rate > 0.0 { format!("+{}/S", u.rate) } else { format!("+{}/CLICK", u.click) };
+                    if sel {
+                        out[CUBE as usize].push(slab(vec3(0.0, y, z - 0.3), [w * 1.94, row * 0.95, 0.12], [0.12, 0.03, 0.20], 0.4));
+                    }
+                    let col = if m.amber >= cost { gold } else { dim };
+                    let s = format!("{:<28}{gives:>10}  x{:<4}{:>12}", u.name, m.ups[i], commas(cost));
+                    self.fitted(out, lib, &s, vec3(0.0, y, z), row * 0.7, w * 1.85, col, if sel { 0.8 } else { 0.4 });
+                    continue;
+                }
+                let it = &SHOP[i];
+                let state = if m.using(i) { "EQUIPPED".into() } else if m.has_bought(i) { "OWNED".into() } else { commas(it.price) };
+                let col = if m.using(i) { [0.1, 1.0, 0.35] } else if m.has_bought(i) { white } else if m.amber >= it.price { gold } else { dim };
+                if sel {
+                    out[CUBE as usize].push(slab(vec3(0.0, y, z - 0.3), [w * 1.94, row * 0.95, 0.12], [0.12, 0.03, 0.20], 0.4));
+                }
+                self.fitted(out, lib, &format!("{:<38}{state:>12}", it.name), vec3(0.0, y, z), row * 0.7, w * 1.85, col, if sel { 0.8 } else { 0.4 });
+            }
+            self.fitted(out, lib, "CTRL+SHIFT+ARROWS / ENTER, OR CLICK. NO REFUNDS.", vec3(0.0, -h * 0.94, z), 0.55, w * 1.8, dim, 0.6);
+        } else {
+            let m = &self.meta;
+            self.fitted(out, lib, "THE EXTINCTION PASS", vec3(0.0, h * 0.82, z + 0.2), 1.9, w * 1.7, gold, 0.6);
+            let head = format!("TIER {} OF {}   {} AMBER   DAY {} (BEST {})", commas(m.tier()), commas(TIERS), commas(m.amber), m.streak, m.best_streak);
+            self.fitted(out, lib, &head, vec3(0.0, h * 0.60, z), 0.85, w * 1.85, white, 0.5);
+            // XP bar
+            let f = (m.xp % 100) as f32 / 100.0;
+            let bw = w * 1.7;
+            out[CUBE as usize].push(slab(vec3(0.0, h * 0.47, z - 0.3), [bw, 0.35, 0.1], [0.1, 0.1, 0.16], 0.4));
+            out[CUBE as usize].push(slab(vec3(-bw * (1.0 - f) / 2.0, h * 0.47, z - 0.2), [bw * f, 0.35, 0.2], [0.1, 1.0, 0.35], 0.9));
+            let row = (h * 0.95 / QUESTS.len() as f32).min(1.4);
+            for (i, (_, _, label)) in QUESTS.iter().enumerate() {
+                let goal = m.target(i);
+                let s = format!("{:<30}{:>7}/{}", label.replace("{}", &goal.to_string()), m.counts[i], goal);
+                self.fitted(out, lib, &format!("{s:<44}"), vec3(0.0, h * 0.34 - i as f32 * row, z), row * 0.72, w * 1.8, white, 0.45);
+            }
+            button(out, lib, "BUY PREMIUM: $99.99");
+        }
     }
 
     pub fn globals(&mut self, w: u32, h: u32) -> Globals {
@@ -937,6 +1559,7 @@ impl Sim {
             up = (Vec3::Y + Vec3::X * self.rng.s() * s * 0.02).normalize();
         }
         let vp = Mat4::perspective_rh(fov, aspect, 0.5, 300.0) * Mat4::look_at_rh(eye, look, up);
+        self.view = (vp.inverse(), eye);
         let uv = |p: Vec3| {
             let c = vp * vec4(p.x, p.y, p.z, 1.0);
             [c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5]
@@ -954,8 +1577,35 @@ impl Sim {
                 [u[0], u[1], age, if age < 1.0 { s } else { 0.0 }]
             }),
             misc: [self.disco.min(1.0), self.shake.min(1.5), 0.5, 300.0],
+            extra: [
+                match self.meta.sky.map(|i| SHOP[i].ware) {
+                    Some(Ware::Sky(n)) => n as f32,
+                    _ => 0.0,
+                },
+                0.0,
+                0.0,
+                0.0,
+            ],
         }
     }
+}
+
+impl Drop for Sim {
+    fn drop(&mut self) {
+        self.meta.flush();
+    }
+}
+
+fn commas(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn put(out: &mut Vec<Vec<Instance>>, mesh: u32, i: Instance) {

@@ -7,6 +7,7 @@ struct G {
   hole: vec4f,         // uv.xy, strength, aspect
   shocks: array<vec4f, 4>, // uv.xy, age, strength
   misc: vec4f,         // disco, chroma, near, far
+  extra: vec4f,        // background id
 };
 @group(0) @binding(0) var<uniform> g: G;
 
@@ -58,6 +59,18 @@ struct GBuf { @location(0) col: vec4f, @location(1) nrm: vec4f };
     c = mix(c, vec3f(1.0, 0.55, 0.10) * (0.35 + 0.65 * max(c.r, max(c.g, c.b))), 0.72);
   } else if (m < 2.5) { // GLASS
     c = c * vec3f(0.45, 0.85, 1.0);
+  }
+  if (m > 4.5 && m < 5.5) { // CHEESE
+    let q = i.local.xy * 11.0 + s * 30.0;
+    let hole = length(fract(q) - 0.5 + 0.25 * (vec2f(hash2(floor(q)), hash2(floor(q) + 7.0)) - 0.5));
+    c = mix(vec3f(0.75, 0.32, 0.02), vec3f(1.0, 0.66, 0.10), smoothstep(0.20, 0.27, hole)) * (0.6 + 0.4 * max(c.r, max(c.g, c.b)));
+  } else if (m > 5.5 && m < 6.5) { // LAVA
+    let q = i.local.xy * 7.0 + vec2f(s * 40.0, -t * 0.5);
+    let crack = smoothstep(0.16, 0.0, abs(vnoise(q) + 0.5 * vnoise(q * 2.3) - 0.72));
+    c = mix(c * 0.45, vec3f(1.6, 0.42, 0.04), crack);
+  } else if (m > 6.5 && m < 7.5) { // HOLOGRAM
+    let bar = 0.55 + 0.45 * step(0.35, fract(i.local.y * 9.0 - t * 1.5));
+    c = mix(c, 0.55 + 0.45 * cos(i.local.y * 6.0 + i.local.x * 4.0 + t * 2.0 + vec3f(0.0, 2.1, 4.2)), 0.55) * bar * 1.3;
   }
   if (m > 2.5 && m < 3.5) { // MEAT
     let marb = sin(i.local.x * 31.0 + s * 40.0 + 3.0 * sin(i.local.y * 17.0 + s * 9.0));
@@ -111,8 +124,101 @@ fn rand() -> f32 {
 
 // ---------------------------------------------------------------- the Synthwave Cretaceous
 
+// ---- shop backgrounds: az/el are screen-ish coordinates, roughly +-0.55 by +-0.31
+
+fn stars(p: vec2f, t: f32) -> f32 {
+  let sp = p * 90.0;
+  let h = hash2(floor(sp));
+  return step(0.988, h) * smoothstep(0.4, 0.05, length(fract(sp) - 0.5)) * (0.6 + 0.4 * sin(t * 3.0 + h * 90.0));
+}
+
+fn sky_hill(p: vec2f, t: f32, oct: i32) -> vec3f {
+  let hill = -0.10 + 0.07 * sin(p.x * 3.1 + 0.6) + 0.02 * sin(p.x * 9.0);
+  if (p.y < hill) {
+    let lit = 0.55 + 0.45 * smoothstep(0.35, 0.0, hill - p.y);
+    return vec3f(0.12, 0.42, 0.04) * lit * (0.8 + 0.4 * vnoise(p * vec2f(60.0, 160.0)));
+  }
+  let cl = smoothstep(0.42, 0.75, fbm(p * vec2f(3.0, 6.5) + vec2f(t * 0.03, 0.0), oct));
+  return mix(mix(vec3f(0.30, 0.55, 1.0), vec3f(0.05, 0.20, 0.85), smoothstep(-0.1, 0.35, p.y)), vec3f(1.1), cl);
+}
+
+fn sky_sea(p: vec2f, t: f32) -> vec3f {
+  let depth = smoothstep(-0.35, 0.35, p.y);
+  var c = mix(vec3f(0.0, 0.015, 0.05), vec3f(0.0, 0.32, 0.50), depth);
+  let ray = vnoise(vec2f((p.x + p.y * 0.35) * 9.0 + t * 0.2, t * 0.25)) * vnoise(vec2f((p.x + p.y * 0.3) * 23.0 - t * 0.3, 3.0));
+  c += vec3f(0.10, 0.75, 0.80) * ray * depth * depth * 1.6;
+  for (var k = 0; k < 3; k++) { // bubbles
+    let s = 9.0 + f32(k) * 6.0;
+    let q = vec2f(p.x * s + 0.4 * sin(t + p.y * 8.0), p.y * s - t * (0.6 + 0.3 * f32(k)));
+    let h = hash2(floor(q) + f32(k) * 17.0);
+    let d = length(fract(q) - 0.5);
+    let r = 0.10 + 0.22 * fract(h * 7.0);
+    c += step(0.86, h) * smoothstep(0.05, 0.0, abs(d - r)) * vec3f(0.35, 0.8, 0.9);
+  }
+  return c;
+}
+
+fn sky_racks(p: vec2f, t: f32) -> vec3f {
+  // A corridor: project onto the nearer of walls and floor.
+  let wall = 0.32 / max(abs(p.x), 0.001);
+  let flr = 0.24 / max(abs(p.y), 0.001);
+  let z = min(wall, flr);
+  let fog = exp(-z * 0.16);
+  if (flr < wall) {
+    let tile = step(0.04, fract(p.x * z * 3.0)) * step(0.04, fract(z * 1.5 + t * 0.25));
+    return vec3f(0.05, 0.06, 0.08) * (0.5 + 0.5 * tile) * fog;
+  }
+  let u = vec2f((z + t * 0.17) * 4.0, p.y * z * 26.0);
+  let id = floor(u);
+  let f = fract(u) - 0.5;
+  let led = floor(fract(u.x) * 8.0);
+  let h = hash2(id + led * 3.7);
+  let on = step(0.45, fract(h * 13.0 + floor(t * (1.0 + 6.0 * h)) * 0.37));
+  let dot_ = smoothstep(0.45, 0.2, length(vec2f(fract(u.x * 8.0) - 0.5, f.y * 1.4)));
+  let col = select(select(vec3f(0.05, 1.0, 0.25), vec3f(0.1, 0.4, 1.0), h > 0.55), vec3f(1.0, 0.12, 0.05), h > 0.93);
+  let frame = step(0.46, abs(f.y)) + step(0.47, abs(fract(u.x * 0.25) - 0.5));
+  return (vec3f(0.02, 0.025, 0.035) + 0.05 * frame + col * dot_ * on * step(0.4, h) * 2.2) * fog;
+}
+
+fn sky_asteroid(p: vec2f, t: f32, oct: i32) -> vec3f {
+  var c = vec3f(0.01, 0.008, 0.02) + stars(p, t);
+  let o = p - vec2f(0.12 + 0.01 * sin(t * 0.3), 0.08);
+  let r = length(o);
+  let ang = atan2(o.y, o.x);
+  // It is always getting closer. It never arrives. It is a deadline.
+  let size = 0.23 + 0.015 * sin(t * 0.2) + 0.022 * vnoise(vec2f(ang * 2.5 + 9.0, 4.0));
+  let trail = max(dot(normalize(o + 1e-4), normalize(vec2f(0.8, 0.6))), 0.0);
+  let fire = fbm(vec2f(ang * 5.0, r * 9.0 - t * 1.6), min(oct, 5));
+  c += vec3f(1.6, 0.42, 0.06) * exp(-max(r - size, 0.0) * mix(26.0, 4.5, trail * trail)) * (0.35 + 1.1 * fire);
+  if (r < size) {
+    let n = vec3f(o / size, sqrt(max(1.0 - r * r / (size * size), 0.0)));
+    let rock = fbm(n.xy * 5.0 / (0.6 + n.z) + 3.0, min(oct, 6));
+    let crack = smoothstep(0.05, 0.0, abs(rock - 0.47));
+    c = vec3f(0.30, 0.22, 0.18) * (0.25 + 1.2 * rock) * (0.25 + max(dot(n, normalize(vec3f(-0.6, -0.5, 0.5))), 0.0));
+    c += crack * vec3f(1.8, 0.5, 0.06) + pow(1.0 - n.z, 3.0) * vec3f(1.6, 0.5, 0.1);
+  }
+  return c;
+}
+
+fn sky_sun(p: vec2f, t: f32, oct: i32) -> vec3f {
+  let o = min(oct, 6);
+  let w = vec2f(fbm(p * 4.0 + t * 0.08, o), fbm(p * 4.0 - t * 0.07 + 5.0, o));
+  let f = fbm(p * 7.0 + w * 3.5, o);
+  return mix(vec3f(0.9, 0.10, 0.0), vec3f(4.5, 2.4, 0.5), smoothstep(0.25, 0.7, f)) * 0.5;
+}
+
 fn env(rd: vec3f, oct: i32) -> vec3f {
   let t = g.cam.w;
+  let bg = i32(g.extra.x);
+  if (bg > 0) {
+    let p = rd.xy / max(abs(rd.z), 0.05);
+    if (bg == 1) { return vec3f(0.002, 0.002, 0.006) + 0.5 * stars(p, t); }
+    if (bg == 2) { return sky_hill(p, t, oct); }
+    if (bg == 3) { return sky_sea(p, t); }
+    if (bg == 4) { return sky_racks(p, t); }
+    if (bg == 5) { return sky_asteroid(p, t, oct); }
+    return sky_sun(p, t, oct);
+  }
   let az = rd.x / max(abs(rd.z), 0.05);
   let el = rd.y / max(abs(rd.z), 0.05);
   let hz = -0.16; // horizon

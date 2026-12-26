@@ -3,6 +3,7 @@ mod audio;
 mod gpu;
 mod headless;
 mod mesh;
+mod meta;
 mod music;
 mod resync;
 mod sim;
@@ -11,12 +12,13 @@ mod term;
 use audio::Audio;
 use gpu::{Gpu, QUALITY};
 use mesh::Library;
+use meta::Meta;
 use sim::{Sim, MATERIALS};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use term::Term;
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, KeyEvent, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowId};
@@ -34,15 +36,20 @@ usage: trtx [options] [-- shell args...]
   --export-music <file.wav>  save the soundtrack and exit
   --font <file.ttf>  font to extrude
   --cell <px>        character cell height in pixels (default 26)
+  --save <file>      where to keep Amber and unlocks (default: your app data folder)
   --script <file>    render a scripted session without a window (see headless.rs)
   --size <WxH>       frame size for --script (default 1280x720)
 
 keys (all Ctrl+Shift): Q quality  M material  A calm  S sound  O orchestra  C copy screen  V paste
+                       G fossil pull  P extinction pass  H shop (arrows, Enter)
+                        R revive  W watch ad  X close overlay
+                       D dinosaur  F font  T meteor skin
                        K meteor  B black hole  E earthquake   (Ctrl +/- resizes text)";
 
 pub struct Opts {
     quality: Option<usize>,
-    material: usize,
+    material: Option<usize>,
+    save: Option<String>,
     calm: bool,
     mute: bool,
     music: bool,
@@ -56,7 +63,8 @@ pub struct Opts {
 fn parse_args() -> Result<Opts, String> {
     let mut o = Opts {
         quality: None,
-        material: 0,
+        material: None,
+        save: None,
         calm: false,
         mute: false,
         music: true,
@@ -77,7 +85,7 @@ fn parse_args() -> Result<Opts, String> {
             }
             "--quality" => o.quality = Some(idx(val()?)?),
             "--rtx-off" => o.quality = Some(0),
-            "--material" => o.material = idx(val()?)?,
+            "--material" => o.material = Some(idx(val()?)?),
             "--calm" => o.calm = true,
             "--mute" => o.mute = true,
             "--no-music" => o.music = false,
@@ -87,6 +95,7 @@ fn parse_args() -> Result<Opts, String> {
             }
             "--font" => o.font = Some(val()?),
             "--cell" => o.cell = val()?.parse().ok().filter(|c| (8.0..=200.0).contains(c)).ok_or("--cell expects 8-200")?,
+            "--save" => o.save = Some(val()?),
             "--script" => o.script = Some(val()?),
             "--size" => {
                 let v = val()?;
@@ -123,8 +132,12 @@ impl Core {
     pub fn new(o: &Opts, w: u32, h: u32) -> Result<Self, String> {
         let lib = Library::new(o.font.as_deref())?;
         let (rows, cols) = grid(w, h, o.cell, lib.cell_w);
-        let mut sim = Sim::new(lib.cell_w);
-        sim.material = o.material;
+        // Scripted runs leave the real save alone unless told otherwise.
+        let save = o.save.as_ref().map(Into::into).or_else(|| if o.script.is_none() { meta::default_path() } else { None });
+        let mut sim = Sim::new(lib.cell_w, Meta::load(save));
+        if let Some(m) = o.material {
+            sim.material = m;
+        }
         sim.calm = o.calm;
         let audio = if o.script.is_some() { Audio::silent() } else { Audio::new(o.mute, o.music) };
         Ok(Core { term: Term::spawn(&o.shell, rows, cols)?, sim, lib, audio, scroll: 0, dirty: true })
@@ -185,7 +198,7 @@ impl Core {
     }
 
     pub fn tick(&mut self, dt: f32) {
-        if self.term.pump() || self.dirty {
+        if self.term.pump() || self.dirty || self.lib.comic != self.sim.meta.comic {
             self.dirty = false;
             self.sim.sync(&self.term, &mut self.lib, &self.audio);
         }
@@ -283,9 +296,7 @@ impl App {
         self.fps += (1.0 / dt.max(1e-3) - self.fps) * 0.08;
         let Some(w) = &mut self.win else { return };
         w.core.sim.hud = format!("{} {:.0} FPS {}", QUALITY[self.quality].name, self.fps, fps_joke(self.fps));
-        if w.core.sim.calm {
-            w.core.sim.hud = "CALM MODE".into();
-        }
+        w.core.sim.add_meta_hud();
         w.core.tick(dt);
         if self.occluded || w.window.is_minimized() == Some(true) {
             std::thread::sleep(Duration::from_millis(50));
@@ -313,7 +324,7 @@ impl App {
                 core.sim.popup(QUALITY[self.quality].name, [1.0, 0.7, 0.1]);
             }
             KeyCode::KeyM => {
-                core.sim.material = (core.sim.material + 1) % MATERIALS.len();
+                core.sim.material = core.sim.meta.next_material();
                 core.sim.popup(MATERIALS[core.sim.material], white);
             }
             KeyCode::KeyA => core.sim.toggle_calm(),
@@ -324,6 +335,28 @@ impl App {
             KeyCode::KeyO => {
                 let on = core.audio.toggle_music();
                 core.sim.popup(if on { "MAESTRO" } else { "ORCHESTRA FIRED" }, white);
+            }
+            KeyCode::KeyG => core.sim.pull(&core.audio),
+            KeyCode::KeyP => core.sim.toggle_pass(),
+            KeyCode::KeyH => core.sim.toggle_shop(),
+            KeyCode::ArrowUp if core.sim.shop_open => core.sim.shop_move(-1),
+            KeyCode::ArrowDown if core.sim.shop_open => core.sim.shop_move(1),
+            KeyCode::ArrowLeft | KeyCode::ArrowRight if core.sim.shop_open => core.sim.shop_flip(),
+            KeyCode::Enter if core.sim.shop_open => core.sim.shop_buy(&core.audio),
+            KeyCode::KeyR => core.sim.meta.revive(),
+            KeyCode::KeyW => core.sim.show_ad(),
+            KeyCode::KeyX => core.sim.dismiss(),
+            KeyCode::KeyD => {
+                let n = core.sim.meta.next_rex();
+                core.sim.popup(n, white);
+            }
+            KeyCode::KeyF => {
+                let n = core.sim.meta.toggle_font();
+                core.sim.popup(n, white);
+            }
+            KeyCode::KeyT => {
+                let n = core.sim.meta.next_meteor();
+                core.sim.popup(n, white);
             }
             KeyCode::KeyK => core.sim.meteor(1),
             KeyCode::KeyB => core.sim.black_hole(&core.audio),
@@ -369,7 +402,7 @@ impl App {
 }
 
 fn blank() -> Opts {
-    Opts { quality: None, material: 0, calm: false, mute: false, music: true, font: None, cell: 26.0, script: None, size: (1, 1), shell: vec![] }
+    Opts { quality: None, material: None, save: None, calm: false, mute: false, music: true, font: None, cell: 26.0, script: None, size: (1, 1), shell: vec![] }
 }
 
 /// Translate a key press into what terminals have agreed to pretend keys look like.
@@ -453,6 +486,17 @@ impl ApplicationHandler for App {
             WindowEvent::Occluded(o) => self.occluded = o,
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => self.key(event),
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(w) = &mut self.win {
+                    let uv = [position.x as f32 / w.cfg.width as f32, position.y as f32 / w.cfg.height as f32];
+                    w.core.sim.set_mouse(uv);
+                }
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
+                if let Some(w) = &mut self.win {
+                    w.core.sim.click(&w.core.audio);
+                }
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => (y * 3.0) as i32,

@@ -17,6 +17,12 @@ A terminal emulator where every character is a 3D object. It runs a real shell. 
 | A | Calm mode: no animation, strings and choir only |
 | S / O | Toggle all sound / just the orchestra |
 | C / V | Copy the whole screen / paste |
+| H | The Amber Shoppe (arrows and Enter, or click) |
+| G | Fossil Pull, 160 Amber |
+| P | Extinction Pass |
+| D / F / T | Cycle dinosaur / font / meteor skin |
+| R | Revive the dinosaur |
+| W / X | Watch an ad / close whatever is in the way |
 | K / B / E | Meteor / black hole / earthquake, on demand |
 
 Ctrl +/- changes text size. The mouse wheel scrolls back.
@@ -31,11 +37,30 @@ Ctrl +/- changes text size. The mouse wheel scrolls back.
 
 All of it is decoration: effects react to what is on screen and never change what the shell runs.
 
+## Player retention
+
+- **No real money, ever.** Amber comes from typing, quests, daily streaks, ads and the cookie. The
+  BUY PREMIUM button plays a trombone.
+- **Fossil Pulls:** 70% common, 22% rare, 7% epic, 1% legendary. The 90th pull without a legendary
+  is always Comic Sans. Duplicates pay a partial refund.
+- **The Shoppe** sells skies and typing sounds from 500 to 65,000,000 Amber.
+- **The cookie** (bottom right) pays 0.2 Amber a click, more with upgrades. Bakers only work while
+  the terminal is open. Golden cookies appear for 13 seconds every few minutes.
+- **Streaks:** miss a day and the dinosaur dies. Revive him, or grieve for 25 commands.
+- **Ads** are for games that do not exist, appear every 40 commands, and never appear over
+  full-screen apps. Typing still reaches the shell while one is open.
+- Calm mode hides all of it.
+
+Progress lives in `%APPDATA%\TTYrannosaurusRTX\save.txt`: counters and unlocks only, never commands.
+With two windows open, the last one to save wins.
+
 ## Honest technical notes
 
 - "RTX" is screen-space path tracing in a fragment shader. It bounces real rays, but only off what is
   visible, and it does not use RT cores. 5090 mode is 128 samples x 6 bounces at 4x supersampling.
 - The soundtrack is an original 24-bar piece synthesized at startup (`src/music.rs`).
   `--export-music out.wav` saves it.
+- `cargo test` checks the odds, pity, streaks, saves and economy, including that the top shelf takes
+  a perfect player months.
 - No mouse reporting, text selection or IME input.
 - `--script file.txt` runs a windowless session and saves PNGs; commands are listed in `src/headless.rs`.

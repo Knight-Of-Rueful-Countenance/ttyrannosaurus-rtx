@@ -21,10 +21,15 @@ pub struct Mesh {
 pub const CUBE: u32 = 0;
 pub const METEOR: u32 = 1;
 pub const REX: u32 = 2;
+pub const COOKIE: u32 = 3;
+pub const CHIPS: u32 = 4;
 
 pub struct Library {
     fonts: Vec<Vec<u8>>,
-    by_char: HashMap<char, Option<u32>>,
+    by_char: HashMap<(char, bool), Option<u32>>,
+    /// The legendary reward. Falls back to the normal font where it is not installed.
+    comic_font: Option<Vec<u8>>,
+    pub comic: bool,
     pub meshes: Vec<Mesh>,
     pub verts: Vec<Vertex>,
     pub indices: Vec<u32>,
@@ -90,6 +95,8 @@ impl Library {
             mid: (face.ascender() as f32 + face.descender() as f32) / 2.0 / line,
             fonts,
             by_char: HashMap::new(),
+            comic_font: ["comicbd.ttf", "comic.ttf"].iter().find_map(|f| std::fs::read(format!("{win}\\Fonts\\{f}")).ok()),
+            comic: false,
             meshes: vec![],
             verts: vec![],
             indices: vec![],
@@ -97,6 +104,7 @@ impl Library {
         lib.cube();
         lib.meteor();
         lib.rex();
+        lib.cookie();
         for c in ' '..='~' {
             lib.glyph(c);
         }
@@ -158,6 +166,38 @@ impl Library {
         self.finish(f);
     }
 
+    /// Unit radius, facing +Z. Dough and chips are separate meshes so they can be coloured apart.
+    fn cookie(&mut self) {
+        let f = self.indices.len();
+        let n = 36;
+        let edge = |i: i32, r: f32, z: f32| {
+            let a = (i % n) as f32 / n as f32 * std::f32::consts::TAU;
+            let wob = 1.0 + 0.035 * (a * 5.0).sin() + 0.025 * (a * 11.0 + 1.0).cos();
+            vec3(a.cos() * r * wob, a.sin() * r * wob, z)
+        };
+        let rings = [(1.0, 0.0), (0.93, 0.16), (0.70, 0.25), (0.35, 0.29), (0.0, 0.27)];
+        for w in rings.windows(2) {
+            for i in 0..n {
+                for s in [1.0f32, -1.0] {
+                    let q = [edge(i, w[0].0, w[0].1 * s), edge(i + 1, w[0].0, w[0].1 * s), edge(i + 1, w[1].0, w[1].1 * s), edge(i, w[1].0, w[1].1 * s)];
+                    let mut nn = (q[1] - q[0]).cross(q[3] - q[0]).normalize_or_zero();
+                    if nn.z * s < 0.0 {
+                        nn = -nn;
+                    }
+                    self.quad(q, [nn; 4]);
+                }
+            }
+        }
+        self.finish(f);
+        let f = self.indices.len();
+        for (x, y, s) in [(0.1, 0.05, 0.13), (-0.42, 0.3, 0.12), (0.45, 0.42, 0.11), (0.5, -0.25, 0.14), (-0.2, -0.48, 0.13), (-0.6, -0.18, 0.1), (0.05, 0.62, 0.1), (0.2, -0.72, 0.09)] {
+            for side in [1.0f32, -1.0] {
+                self.boxy(vec3(x, y, 0.24 * side), vec3(s, s * 0.85, 0.11), [false; 4]);
+            }
+        }
+        self.finish(f);
+    }
+
     fn meteor(&mut self) {
         let f = self.indices.len();
         let (nu, nv) = (22, 14);
@@ -184,11 +224,11 @@ impl Library {
 
     /// Mesh for a character, or None when there is nothing to draw.
     pub fn glyph(&mut self, ch: char) -> Option<u32> {
-        if let Some(m) = self.by_char.get(&ch) {
+        if let Some(m) = self.by_char.get(&(ch, self.comic)) {
             return *m;
         }
         let id = self.build(ch);
-        self.by_char.insert(ch, id);
+        self.by_char.insert((ch, self.comic), id);
         id
     }
 
@@ -196,16 +236,17 @@ impl Library {
         if ch.is_whitespace() || ch.is_control() {
             return None;
         }
-        // Full block and friends: skip the font, fill the cell exactly.
         let fonts = std::mem::take(&mut self.fonts);
         let mut contours = None;
-        for (i, data) in fonts.iter().enumerate() {
+        let comic = self.comic_font.as_ref().filter(|_| self.comic);
+        for (i, data) in comic.into_iter().map(|f| (usize::MAX, f)).chain(fonts.iter().enumerate()) {
             let face = ttf_parser::Face::parse(data, 0).ok()?;
             let Some(g) = face.glyph_index(ch) else { continue };
             let s = self.scale_ref / face.units_per_em() as f32;
             let adv = face.glyph_hor_advance(g).unwrap_or(0) as f32 * s;
             // Fallback fonts are proportional: squeeze anything too wide for its cell.
-            let squeeze = if i > 0 && adv > self.cell_w * 1.9 { self.cell_w * 1.9 / adv } else { 1.0 };
+            let room = self.cell_w * if i == usize::MAX { 1.05 } else { 1.9 };
+            let squeeze = if i > 0 && adv > room { room / adv } else { 1.0 };
             let mut o = Outline { cs: vec![], s: s * squeeze, off: vec2(-adv * squeeze / 2.0, -self.mid * squeeze) };
             face.outline_glyph(g, &mut o);
             contours = Some(o.cs);

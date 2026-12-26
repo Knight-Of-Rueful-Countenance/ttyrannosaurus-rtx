@@ -25,6 +25,8 @@ pub struct Term {
     last_output: Instant,
     /// Set after a resize until the screen has been re-read from the console.
     resized: Option<Instant>,
+    /// Output that showed up while the console was being re-read.
+    pending: Option<Vec<u8>>,
 }
 
 fn size(rows: u16, cols: u16) -> PtySize {
@@ -76,6 +78,7 @@ impl Term {
             cols,
             last_output: Instant::now(),
             resized: None,
+            pending: None,
         })
     }
 
@@ -89,7 +92,7 @@ impl Term {
         let mut any = false;
         // Bounded so `yes` cannot freeze the dinosaur.
         for _ in 0..64 {
-            let Ok(chunk) = self.rx.try_recv() else { break };
+            let Some(chunk) = self.pending.take().or_else(|| self.rx.try_recv().ok()) else { break };
             any = true;
             self.last_output = Instant::now();
             let old = self.tail.len();
@@ -111,11 +114,20 @@ impl Term {
         // Once both the window drag and the output have gone quiet, trust the console.
         let quiet = Duration::from_millis(120);
         if self.resized.is_some_and(|t| t.elapsed() > quiet) && self.last_output.elapsed() > quiet {
-            self.resized = None;
-            if !self.parser.screen().alternate_screen() {
-                if let Some(paint) = self.child.process_id().and_then(crate::resync::snapshot) {
-                    self.parser.process(&paint);
-                    any = true;
+            if self.parser.screen().alternate_screen() {
+                self.resized = None;
+            } else {
+                let paint = self.child.process_id().and_then(crate::resync::snapshot);
+                // Anything printed meanwhile may be in the snapshot and in the pipe. Applying both
+                // would duplicate it, so give the pipe a moment to catch up and retry if it moved.
+                std::thread::sleep(Duration::from_millis(30));
+                self.pending = self.rx.try_recv().ok();
+                if self.pending.is_none() {
+                    self.resized = None;
+                    if let Some(p) = paint {
+                        self.parser.process(&p);
+                        any = true;
+                    }
                 }
             }
         }

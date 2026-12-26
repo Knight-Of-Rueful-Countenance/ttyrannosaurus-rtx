@@ -4,9 +4,14 @@
 //!   key <enter|backspace|ctrl-l|ctrl-c>
 //!   wait <seconds>   let the simulation and the shell run
 //!   quality <0-4> / material <0-4> / calm / meteor / hole / quake
+//!   shop / tab / down / buy   open the shop, switch tab, move the selection, buy it
+//!   pull / pass / ad / revive / dismiss / amber <n> / day <offset> / equip <ITEM NAME>
+//!   mouse <u> <v> / click <u> <v>   in 0-1 window coordinates
 //!   shot <file.png>  save a frame
 //!   bench <frames>   print average frame time at the current quality
 //!   expect <text>    fail unless the screen contains text
+//!   once <line>      fail unless exactly one screen line equals this
+use crate::meta::ITEMS;
 use crate::{default_quality, gpu::{Gpu, QUALITY}, Core, Opts};
 use std::time::{Duration, Instant};
 
@@ -48,6 +53,7 @@ pub fn run(o: Opts) -> Result<(), String> {
     }
     fn draw(core: &mut Core, gpu: &mut Gpu, view: &wgpu::TextureView, w: u32, h: u32, q: usize) {
         core.sim.hud = format!("{} -- FPS (HEADLESS)", QUALITY[q].name);
+        core.sim.add_meta_hud();
         let inst = core.sim.instances(&mut core.lib);
         let g = core.sim.globals(w, h);
         gpu.render(view, w, h, q, &core.lib, &inst, g);
@@ -79,6 +85,32 @@ pub fn run(o: Opts) -> Result<(), String> {
             "wait" => wait(&mut core, arg.parse().map_err(|_| bad())?),
             "quality" => quality = idx()?,
             "material" => core.sim.material = idx()?,
+            "pull" => core.sim.pull(&core.audio),
+            "shop" => core.sim.toggle_shop(),
+            "tab" => core.sim.shop_flip(),
+            "down" => core.sim.shop_move(1),
+            "buy" => core.sim.shop_buy(&core.audio),
+            "pass" => core.sim.toggle_pass(),
+            "ad" => core.sim.show_ad(),
+            "revive" => core.sim.meta.revive(),
+            "dismiss" => core.sim.dismiss(),
+            "amber" => core.sim.meta.amber = arg.parse().map_err(|_| bad())?,
+            "day" => core.sim.meta.day_offset = arg.parse().map_err(|_| bad())?,
+            "equip" => {
+                let i = ITEMS.iter().position(|i| i.name == arg).ok_or_else(bad)?;
+                core.sim.meta.owned.insert(i);
+                core.sim.meta.equip(i);
+                core.sim.material = core.sim.meta.material;
+            }
+            "mouse" | "click" => {
+                let (x, y) = arg.split_once(' ').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))).ok_or_else(bad)?;
+                // Refresh the camera so the click lands where the last frame showed it.
+                core.sim.globals(w, h);
+                core.sim.set_mouse([x, y]);
+                if cmd == "click" {
+                    core.sim.click(&core.audio);
+                }
+            }
             "calm" => core.sim.toggle_calm(),
             "meteor" => core.sim.meteor(1),
             "hole" => core.sim.black_hole(&core.audio),
@@ -105,6 +137,13 @@ pub fn run(o: Opts) -> Result<(), String> {
                 }
                 let ms = t.elapsed().as_secs_f32() * 1000.0 / n as f32;
                 println!("{:<10} {ms:8.1} ms/frame  {:6.1} fps", QUALITY[quality].name, 1000.0 / ms);
+            }
+            "once" => {
+                let s = core.term.parser.screen().contents();
+                let n = s.lines().filter(|l| l.trim_end() == arg).count();
+                if n != 1 {
+                    return Err(format!("line {}: expected exactly one line {arg:?}, found {n}:\n{s}", no + 1));
+                }
             }
             "expect" => {
                 let s = core.term.parser.screen().contents();

@@ -1,0 +1,768 @@
+//! Player retention. There is no real money here and there never will be: Amber is earned by
+//! typing, and the only things ever saved are counters and unlocks, never commands.
+use crate::audio::Sfx;
+use std::collections::{BTreeSet, VecDeque};
+use std::path::PathBuf;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+pub const PULL_COST: u64 = 160;
+pub const REVIVE_COST: u64 = 50;
+pub const AD_REWARD: u64 = 30;
+pub const PITY: u32 = 90;
+pub const TIERS: u64 = 65_000_000;
+const XP_PER_TIER: u64 = 100;
+const AD_EVERY: u32 = 40;
+/// Commands after which a dead dinosaur is replaced for free.
+const GRIEF: u32 = 25;
+
+pub const RARITY: [&str; 4] = ["COMMON", "RARE", "EPIC", "LEGENDARY"];
+/// Chance of each rarity, in percent. Published, unlike some people's.
+pub const ODDS: [u32; 4] = [70, 22, 7, 1];
+const DUPE_REFUND: [u64; 4] = [20, 40, 80, 200];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    Rex { color: [f32; 3], glow: f32, scale: [f32; 3], rainbow: bool },
+    /// Letter material id, see fs_mesh in shader.wgsl.
+    Finish(usize),
+    Meteor(char),
+    ComicSans,
+}
+
+pub struct Item {
+    pub name: &'static str,
+    pub rarity: usize,
+    pub kind: Kind,
+}
+
+const fn rex(name: &'static str, rarity: usize, color: [f32; 3], glow: f32, scale: [f32; 3], rainbow: bool) -> Item {
+    Item { name, rarity, kind: Kind::Rex { color, glow, scale, rainbow } }
+}
+
+pub const ITEMS: [Item; 14] = [
+    rex("BEIGE REX", 0, [0.62, 0.5, 0.33], 0.15, [1.0; 3], false),
+    rex("SLIGHTLY DARKER REX", 0, [0.05, 0.5, 0.12], 0.25, [1.0; 3], false),
+    Item { name: "BUDGET METEOR", rarity: 0, kind: Kind::Meteor('o') },
+    rex("PINK REX", 1, [1.0, 0.2, 0.6], 0.5, [1.0; 3], false),
+    rex("LONG REX", 1, [0.2, 0.55, 1.0], 0.4, [2.4, 0.8, 1.0], false),
+    Item { name: "SEMICOLON METEOR", rarity: 1, kind: Kind::Meteor(';') },
+    Item { name: "CHEESE LETTERS", rarity: 1, kind: Kind::Finish(5) },
+    rex("DISCO REX", 2, [1.0; 3], 1.2, [1.1; 3], true),
+    Item { name: "LAVA LETTERS", rarity: 2, kind: Kind::Finish(6) },
+    Item { name: "HOLOGRAM LETTERS", rarity: 2, kind: Kind::Finish(7) },
+    Item { name: "POOP METEOR", rarity: 2, kind: Kind::Meteor('\u{1F4A9}') },
+    rex("T. REXTRA LARGE", 3, [1.0, 0.45, 0.05], 0.7, [3.0; 3], false),
+    rex("SOLID GOLD REX", 3, [1.0, 0.65, 0.08], 1.3, [1.3; 3], false),
+    Item { name: "COMIC SANS", rarity: 3, kind: Kind::ComicSans },
+];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Ware {
+    /// Background id, see env() in shader.wgsl.
+    Sky(usize),
+    /// What a landing letter sounds like. None is silence, which costs extra.
+    Clack(Option<Sfx>),
+}
+
+pub struct Good {
+    pub name: &'static str,
+    pub price: u64,
+    pub ware: Ware,
+}
+
+const fn good(name: &'static str, price: u64, ware: Ware) -> Good {
+    Good { name, price, ware }
+}
+
+/// Sorted from "a long afternoon" to "geological".
+pub const SHOP: [Good; 12] = [
+    good("SKY: THE VOID", 500, Ware::Sky(1)),
+    good("SOUND: KAZOO", 1_000, Ware::Clack(Some(Sfx::Kazoo))),
+    good("SKY: LEGALLY DISTINCT HILL", 2_500, Ware::Sky(2)),
+    good("SOUND: 8-BIT", 3_000, Ware::Clack(Some(Sfx::Blip))),
+    good("SOUND: THE KEYBOARD YOU ALREADY HAVE", 6_000, Ware::Clack(Some(Sfx::Clack))),
+    good("SKY: UNDERWATER", 12_000, Ware::Sky(3)),
+    good("SKY: SERVER ROOM", 40_000, Ware::Sky(4)),
+    good("SOUND: ORCHESTRA HIT PER KEY", 75_000, Ware::Clack(Some(Sfx::Stab))),
+    good("SKY: THE ASTEROID", 1_000_000, Ware::Sky(5)),
+    good("SOUND: SILENCE", 5_000_000, Ware::Clack(None)),
+    good("SOUND: BRAAAM PER KEY", 10_000_000, Ware::Clack(Some(Sfx::Braam))),
+    good("SKY: THE ACTUAL SUN", 65_000_000, Ware::Sky(6)),
+];
+/// Cookie upgrades. Each one bought makes the next cost `grow` times more.
+pub struct Upgrade {
+    pub name: &'static str,
+    pub base: f64,
+    pub grow: f64,
+    /// Amber per click and per second.
+    pub click: f64,
+    pub rate: f64,
+}
+const fn up(name: &'static str, base: f64, grow: f64, click: f64, rate: f64) -> Upgrade {
+    Upgrade { name, base, grow, click, rate }
+}
+pub const UPGRADES: [Upgrade; 7] = [
+    up("STRONGER FINGER", 60.0, 1.6, 0.2, 0.0),
+    up("BABY RAPTOR", 120.0, 1.2, 0.0, 0.01),
+    up("CRETACEOUS GRANDMA", 1_300.0, 1.2, 0.0, 0.06),
+    up("TAR PIT BAKERY", 14_000.0, 1.2, 0.0, 0.35),
+    up("COOKIE DAEMON", 150_000.0, 1.2, 0.0, 1.2),
+    up("VOLCANIC OVEN", 2_000_000.0, 1.2, 0.0, 7.0),
+    up("SECOND COOKIE (THEORETICAL)", 40_000_000.0, 1.2, 1.0, 60.0),
+];
+const CLICK_BASE: f64 = 0.2;
+
+/// Roughly 200 commands of 20 characters: 0.2/key + 5/command + pass tiers.
+pub const AMBER_PER_DAY: u64 = 2_700;
+
+pub enum Sale {
+    Bought,
+    Equipped,
+    Removed,
+    /// Days of honest work remaining.
+    TooPoor(u64),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Stat {
+    Commands,
+    Errors,
+    Regrets,
+    Meteors,
+    Holes,
+    Combos,
+    VimEscapes,
+}
+
+/// (stat, first target, label). Targets double each time a quest is completed.
+pub const QUESTS: [(Stat, u64, &str); 7] = [
+    (Stat::Commands, 25, "RUN {} COMMANDS"),
+    (Stat::Errors, 10, "CAUSE {} ERRORS"),
+    (Stat::Regrets, 50, "BACKSPACE {} TIMES"),
+    (Stat::Meteors, 3, "RM {} THINGS"),
+    (Stat::Holes, 5, "CLEAR {} SCREENS"),
+    (Stat::Combos, 1, "HIT A 50 COMBO x{}"),
+    (Stat::VimEscapes, 1, "EXIT VIM UNASSISTED x{}"),
+];
+
+pub struct Pull {
+    pub item: usize,
+    pub refund: Option<u64>,
+}
+
+#[derive(Default)]
+pub struct Meta {
+    pub amber: u64,
+    pub xp: u64,
+    pub streak: u32,
+    pub best_streak: u32,
+    last_day: i64,
+    pity: u32,
+    pub pulls: u32,
+    /// Streak that was lost, while the dinosaur lies in state.
+    pub lost: Option<u32>,
+    grief: u32,
+    since_ad: u32,
+    pub owned: BTreeSet<usize>,
+    pub rex: Option<usize>,
+    pub meteor: Option<usize>,
+    pub comic: bool,
+    bought: BTreeSet<usize>,
+    pub sky: Option<usize>,
+    pub clack: Option<usize>,
+    pub material: usize,
+    pub ups: [u32; 7],
+    pub clicks: u64,
+    /// Fraction of an Amber not paid out yet.
+    crumbs: f64,
+    pub counts: [u64; 7],
+    pub levels: [u32; 7],
+    keys: u32,
+    pub toasts: VecDeque<String>,
+    pub cues: Vec<Sfx>,
+    pub announce: Option<String>,
+    rng: u64,
+    path: Option<PathBuf>,
+    dirty: bool,
+    saved: Option<Instant>,
+    /// Test hook: pretend this many days have passed.
+    pub day_offset: i64,
+}
+
+/// Days since the epoch, by the wall clock on the user's wall.
+#[cfg(windows)]
+fn today() -> i64 {
+    use windows_sys::Win32::{Foundation::SYSTEMTIME, System::SystemInformation::GetLocalTime};
+    let mut t: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe { GetLocalTime(&mut t) };
+    civil(t.wYear as i64, t.wMonth as i64, t.wDay as i64)
+}
+#[cfg(not(windows))]
+fn today() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64 / 86400)
+}
+#[cfg_attr(not(windows), allow(dead_code))]
+fn civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let (era, doy) = (y.div_euclid(400), (153 * ((m + 9) % 12) + 2) / 5 + d - 1);
+    let yoe = y.rem_euclid(400);
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+
+pub fn default_path() -> Option<PathBuf> {
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).or_else(|| {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"))
+    })?;
+    Some(base.join("TTYrannosaurusRTX").join("save.txt"))
+}
+
+impl Meta {
+    pub fn load(path: Option<PathBuf>) -> Self {
+        let seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
+        let mut m = Meta { amber: 2 * PULL_COST, rng: seed, ..Default::default() };
+        if let Some(text) = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()) {
+            m.parse(&text);
+        }
+        m.path = path;
+        m
+    }
+
+    /// Unknown or mangled lines are ignored, so old and hand-edited saves still load.
+    fn parse(&mut self, text: &str) {
+        let item = |v: &str| ITEMS.iter().position(|i| i.name == v);
+        let ware = |v: &str| SHOP.iter().position(|i| i.name == v);
+        for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
+            let n = v.parse::<u64>().ok();
+            let small = v.parse::<u32>().ok();
+            match k {
+                "amber" => self.amber = n.unwrap_or(self.amber),
+                "xp" => self.xp = n.unwrap_or(0),
+                "streak" => self.streak = small.unwrap_or(0),
+                "best_streak" => self.best_streak = small.unwrap_or(0),
+                "last_day" => self.last_day = v.parse().unwrap_or(0),
+                "pity" => self.pity = small.unwrap_or(0).min(PITY - 1),
+                "pulls" => self.pulls = small.unwrap_or(0),
+                "lost" => self.lost = small,
+                "clicks" => self.clicks = n.unwrap_or(0),
+                "grief" => self.grief = small.unwrap_or(0),
+                "since_ad" => self.since_ad = small.unwrap_or(0),
+                "owned" => self.owned.extend(item(v)),
+                "rex" => self.rex = item(v),
+                "meteor" => self.meteor = item(v),
+                "bought" => self.bought.extend(ware(v)),
+                "sky" => self.sky = ware(v),
+                "clack" => self.clack = ware(v),
+                "comic" => self.comic = v == "1",
+                "material" => self.material = small.unwrap_or(0) as usize,
+                _ => {
+                    let q = k.split_once('.').and_then(|(a, i)| Some((a, i.parse::<usize>().ok().filter(|i| *i < 7)?)));
+                    match q {
+                        Some(("count", i)) => self.counts[i] = n.unwrap_or(0),
+                        Some(("up", i)) => self.ups[i] = small.unwrap_or(0).min(500),
+                        Some(("level", i)) => self.levels[i] = small.unwrap_or(0).min(40),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        // Equipping something requires having it.
+        self.rex = self.rex.filter(|i| self.owned.contains(i) && matches!(ITEMS[*i].kind, Kind::Rex { .. }));
+        self.meteor = self.meteor.filter(|i| self.owned.contains(i) && matches!(ITEMS[*i].kind, Kind::Meteor(_)));
+        self.sky = self.sky.filter(|i| self.bought.contains(i) && matches!(SHOP[*i].ware, Ware::Sky(_)));
+        self.clack = self.clack.filter(|i| self.bought.contains(i) && matches!(SHOP[*i].ware, Ware::Clack(_)));
+        self.comic &= self.has(Kind::ComicSans);
+        if !self.has_material(self.material) {
+            self.material = 0;
+        }
+    }
+
+    fn serialize(&self) -> String {
+        let mut s = format!(
+            "amber={}\nxp={}\nstreak={}\nbest_streak={}\nlast_day={}\npity={}\npulls={}\ngrief={}\nsince_ad={}\ncomic={}\nmaterial={}\n",
+            self.amber, self.xp, self.streak, self.best_streak, self.last_day, self.pity, self.pulls, self.grief,
+            self.since_ad, self.comic as u8, self.material
+        );
+        for i in &self.owned {
+            s += &format!("owned={}\n", ITEMS[*i].name);
+        }
+        for (k, v) in [("rex", self.rex), ("meteor", self.meteor)] {
+            if let Some(i) = v {
+                s += &format!("{k}={}\n", ITEMS[i].name);
+            }
+        }
+        for i in &self.bought {
+            s += &format!("bought={}\n", SHOP[*i].name);
+        }
+        for (k, v) in [("sky", self.sky), ("clack", self.clack)] {
+            if let Some(i) = v {
+                s += &format!("{k}={}\n", SHOP[i].name);
+            }
+        }
+        if let Some(l) = self.lost {
+            s += &format!("lost={l}\n");
+        }
+        for i in 0..7 {
+            s += &format!("count.{i}={}\nlevel.{i}={}\nup.{i}={}\n", self.counts[i], self.levels[i], self.ups[i]);
+        }
+        s += &format!("clicks={}\n", self.clicks);
+        s
+    }
+
+    pub fn save(&mut self) {
+        self.dirty = false;
+        self.saved = Some(Instant::now());
+        let Some(p) = &self.path else { return };
+        // Write beside it and rename, so a crash cannot eat anyone's Comic Sans.
+        let tmp = p.with_extension("tmp");
+        let _ = p.parent().map(std::fs::create_dir_all);
+        if std::fs::write(&tmp, self.serialize()).is_ok() {
+            let _ = std::fs::rename(&tmp, p);
+        }
+    }
+
+    /// Save on the way out, if there is anything to save.
+    pub fn flush(&mut self) {
+        if self.dirty {
+            self.save();
+        }
+    }
+
+    pub fn autosave(&mut self) {
+        if self.dirty && self.saved.is_none_or(|t| t.elapsed().as_secs() >= 10) {
+            self.save();
+        }
+    }
+
+    fn earn(&mut self, x: f64) {
+        self.crumbs += x;
+        self.amber = self.amber.saturating_add(self.crumbs as u64);
+        self.crumbs = self.crumbs.fract();
+        self.dirty = true;
+    }
+
+    pub fn per_click(&self) -> f64 {
+        CLICK_BASE + UPGRADES.iter().zip(self.ups).map(|(u, n)| u.click * n as f64).sum::<f64>()
+    }
+    pub fn per_second(&self) -> f64 {
+        UPGRADES.iter().zip(self.ups).map(|(u, n)| u.rate * n as f64).sum()
+    }
+
+    /// Click the cookie. A golden one pays two minutes of baking on top. Returns the Amber earned.
+    pub fn click_cookie(&mut self, golden: bool) -> f64 {
+        self.clicks += 1;
+        let x = self.per_click() + if golden { 50.0 + 120.0 * self.per_second() } else { 0.0 };
+        self.earn(x);
+        x
+    }
+
+    pub fn bake(&mut self, dt: f32) {
+        let r = self.per_second();
+        if r > 0.0 {
+            self.earn(r * dt as f64);
+        }
+    }
+
+    pub fn upgrade_cost(&self, i: usize) -> u64 {
+        (UPGRADES[i].base * UPGRADES[i].grow.powi(self.ups[i] as i32)).ceil() as u64
+    }
+
+    pub fn buy_upgrade(&mut self, i: usize) -> Sale {
+        let cost = self.upgrade_cost(i);
+        if self.amber < cost {
+            return self.too_poor(cost);
+        }
+        self.amber -= cost;
+        self.ups[i] += 1;
+        self.save();
+        Sale::Bought
+    }
+
+    /// Assumes an eight hour working day of baking on top of the typing.
+    fn too_poor(&self, cost: u64) -> Sale {
+        let daily = AMBER_PER_DAY as f64 + self.per_second() * 8.0 * 3600.0;
+        Sale::TooPoor(((cost - self.amber) as f64 / daily).ceil() as u64)
+    }
+
+    pub fn has_bought(&self, i: usize) -> bool {
+        self.bought.contains(&i)
+    }
+    pub fn using(&self, i: usize) -> bool {
+        self.sky == Some(i) || self.clack == Some(i)
+    }
+
+    /// Buy it, or if it is already yours, switch it on or off.
+    pub fn shop(&mut self, i: usize) -> Sale {
+        let slot = |m: &mut Meta, v| match SHOP[i].ware {
+            Ware::Sky(_) => m.sky = v,
+            Ware::Clack(_) => m.clack = v,
+        };
+        let sale = if self.using(i) {
+            slot(self, None);
+            Sale::Removed
+        } else if self.bought.contains(&i) {
+            slot(self, Some(i));
+            Sale::Equipped
+        } else if self.amber >= SHOP[i].price {
+            self.amber -= SHOP[i].price;
+            self.bought.insert(i);
+            slot(self, Some(i));
+            Sale::Bought
+        } else {
+            return self.too_poor(SHOP[i].price);
+        };
+        self.save();
+        sale
+    }
+
+    fn has(&self, k: Kind) -> bool {
+        self.owned.iter().any(|i| ITEMS[*i].kind == k)
+    }
+    pub fn has_material(&self, m: usize) -> bool {
+        m < 5 || self.has(Kind::Finish(m))
+    }
+
+    fn roll(&mut self, n: u32) -> u32 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        ((self.rng >> 32) % n as u64) as u32
+    }
+
+    /// Call often; only does anything when the date changes.
+    pub fn check_day(&mut self) {
+        let day = today() + self.day_offset;
+        if day <= self.last_day {
+            return;
+        }
+        let gap = day - self.last_day;
+        let first = self.last_day == 0;
+        self.last_day = day;
+        self.dirty = true;
+        if self.lost.is_none() && !first && gap > 1 && self.streak > 1 {
+            self.lost = Some(self.streak);
+            self.grief = 0;
+            self.announce = Some("YOU LET HIM DIE".into());
+            self.toasts.push_back(format!("CTRL+SHIFT+R: REVIVE FOR {REVIVE_COST} AMBER"));
+            self.cues.push(Sfx::Trombone);
+        }
+        self.streak = if gap == 1 && !first { self.streak + 1 } else { 1 };
+        self.best_streak = self.best_streak.max(self.streak);
+        let gift = 40 * self.streak.min(7) as u64;
+        self.amber += gift;
+        self.toasts.push_back(format!("DAILY REWARD: +{gift} AMBER"));
+        if self.lost.is_none() {
+            self.announce = Some(format!("DAY {} OF OPENING A TERMINAL", self.streak));
+        }
+    }
+
+    pub fn revive(&mut self) {
+        let Some(old) = self.lost else { return self.toasts.push_back("HE IS FINE. FOR NOW.".into()) };
+        if self.amber < REVIVE_COST {
+            self.cues.push(Sfx::Trombone);
+            return self.toasts.push_back(format!("{REVIVE_COST} AMBER. HE IS WORTH IT."));
+        }
+        self.amber -= REVIVE_COST;
+        self.streak += old;
+        self.best_streak = self.best_streak.max(self.streak);
+        self.lost = None;
+        self.dirty = true;
+        self.announce = Some("HE LIVES".into());
+        self.cues.push(Sfx::Roar);
+    }
+
+    pub fn tier(&self) -> u64 {
+        (self.xp / XP_PER_TIER).min(TIERS)
+    }
+
+    pub fn gain(&mut self, xp: u64) {
+        let before = self.tier();
+        self.xp += xp;
+        self.dirty = true;
+        let up = self.tier() - before;
+        if up > 0 {
+            self.amber += 15 * up;
+            self.toasts.push_back(format!("EXTINCTION PASS TIER {}: +{} AMBER", self.tier(), 15 * up));
+        }
+    }
+
+    pub fn key(&mut self) {
+        self.keys += 1;
+        self.gain(1);
+        if self.keys % 5 == 0 {
+            self.amber += 1;
+        }
+    }
+
+    pub fn bump(&mut self, s: Stat) {
+        let i = QUESTS.iter().position(|q| q.0 == s).unwrap();
+        self.counts[i] += 1;
+        self.dirty = true;
+        if self.counts[i] >= self.target(i) {
+            self.levels[i] = (self.levels[i] + 1).min(40);
+            self.toasts.push_back(format!("QUEST DONE: {}", QUESTS[i].2.replace("{}", &self.counts[i].to_string())));
+            self.amber += 60;
+            self.gain(300);
+            self.cues.push(Sfx::Roar);
+        }
+    }
+
+    pub fn target(&self, i: usize) -> u64 {
+        QUESTS[i].1 << self.levels[i]
+    }
+
+    /// Returns true when it is time for a word from our sponsors.
+    pub fn command(&mut self) -> bool {
+        self.amber += 5;
+        self.gain(10);
+        self.bump(Stat::Commands);
+        if self.lost.is_some() {
+            self.grief += 1;
+            if self.grief >= GRIEF {
+                self.lost = None;
+                self.toasts.push_back("YOU GOT A NEW DINOSAUR. HE KNOWS.".into());
+            }
+        }
+        self.since_ad += 1;
+        let ad = self.since_ad >= AD_EVERY;
+        if ad {
+            self.since_ad = 0;
+        }
+        ad
+    }
+
+    pub fn pull(&mut self) -> Option<Pull> {
+        if self.amber < PULL_COST {
+            return None;
+        }
+        self.amber -= PULL_COST;
+        self.pulls += 1;
+        self.pity += 1;
+        let item = if self.pity >= PITY {
+            ITEMS.iter().position(|i| i.kind == Kind::ComicSans).unwrap()
+        } else {
+            let mut r = self.roll(100);
+            let mut rarity = 0;
+            while r >= ODDS[rarity] {
+                r -= ODDS[rarity];
+                rarity += 1;
+            }
+            let pool: Vec<usize> = (0..ITEMS.len()).filter(|i| ITEMS[*i].rarity == rarity).collect();
+            pool[self.roll(pool.len() as u32) as usize]
+        };
+        if ITEMS[item].rarity == 3 {
+            self.pity = 0;
+        }
+        let refund = (!self.owned.insert(item)).then_some(DUPE_REFUND[ITEMS[item].rarity]);
+        self.amber += refund.unwrap_or(0);
+        self.save();
+        Some(Pull { item, refund })
+    }
+
+    pub fn pity_left(&self) -> u32 {
+        PITY - self.pity
+    }
+
+    pub fn equip(&mut self, i: usize) {
+        match ITEMS[i].kind {
+            Kind::Rex { .. } => self.rex = Some(i),
+            Kind::Meteor(_) => self.meteor = Some(i),
+            Kind::Finish(m) => self.material = m,
+            Kind::ComicSans => self.comic = true,
+        }
+        self.dirty = true;
+    }
+
+    fn cycle(&self, now: Option<usize>, want: fn(&Kind) -> bool) -> Option<usize> {
+        self.owned.iter().copied().filter(|i| want(&ITEMS[*i].kind)).find(|i| now.is_none_or(|n| *i > n))
+    }
+    pub fn next_rex(&mut self) -> &'static str {
+        self.rex = self.cycle(self.rex, |k| matches!(k, Kind::Rex { .. }));
+        self.dirty = true;
+        self.rex.map_or("CLASSIC REX", |i| ITEMS[i].name)
+    }
+    pub fn next_meteor(&mut self) -> &'static str {
+        self.meteor = self.cycle(self.meteor, |k| matches!(k, Kind::Meteor(_)));
+        self.dirty = true;
+        self.meteor.map_or("CLASSIC METEOR", |i| ITEMS[i].name)
+    }
+    pub fn next_material(&mut self) -> usize {
+        self.material = (1..=8).map(|d| (self.material + d) % 8).find(|m| self.has_material(*m)).unwrap_or(0);
+        self.dirty = true;
+        self.material
+    }
+    pub fn toggle_font(&mut self) -> &'static str {
+        if !self.has(Kind::ComicSans) {
+            return "COMIC SANS IS LEGENDARY. KEEP PULLING.";
+        }
+        self.comic = !self.comic;
+        self.dirty = true;
+        if self.comic { "COMIC SANS" } else { "COWARD" }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rich() -> Meta {
+        Meta { amber: u64::MAX / 2, rng: 0x9E37_79B9_7F4A_7C15, ..Default::default() }
+    }
+
+    #[test]
+    fn odds_add_up_and_match_reality() {
+        assert_eq!(ODDS.iter().sum::<u32>(), 100);
+        let mut m = rich();
+        let mut seen = [0u32; 4];
+        for _ in 0..200_000 {
+            m.pity = 0; // measure the raw odds
+            seen[ITEMS[m.pull().unwrap().item].rarity] += 1;
+        }
+        for (s, o) in seen.iter().zip(ODDS) {
+            let pct = *s as f32 / 2000.0;
+            assert!((pct - o as f32).abs() < 0.5, "{seen:?}");
+        }
+    }
+
+    #[test]
+    fn pity_is_always_comic_sans() {
+        let mut m = rich();
+        for _ in 0..200 {
+            m.pity = PITY - 1;
+            assert_eq!(ITEMS[m.pull().unwrap().item].name, "COMIC SANS");
+            assert_eq!(m.pity, 0);
+        }
+        // and nobody ever waits longer than advertised
+        let mut dry = 0;
+        for _ in 0..20_000 {
+            dry = if ITEMS[m.pull().unwrap().item].rarity == 3 { 0 } else { dry + 1 };
+            assert!(dry < PITY);
+        }
+    }
+
+    #[test]
+    fn broke_players_cannot_pull() {
+        let mut m = Meta { amber: PULL_COST - 1, rng: 1, ..Default::default() };
+        assert!(m.pull().is_none());
+        assert_eq!((m.amber, m.pulls), (PULL_COST - 1, 0));
+    }
+
+    #[test]
+    fn duplicates_refund() {
+        let mut m = rich();
+        m.owned.extend(0..ITEMS.len());
+        let before = m.amber;
+        let p = m.pull().unwrap();
+        assert_eq!(m.amber, before - PULL_COST + p.refund.unwrap());
+    }
+
+    #[test]
+    fn streak_grows_breaks_and_revives() {
+        let mut m = rich();
+        for d in 0..5 {
+            m.day_offset = d;
+            m.check_day();
+            m.check_day(); // same day twice counts once
+            assert_eq!(m.streak, d as u32 + 1);
+        }
+        m.day_offset = 2; // clock moved backwards
+        m.check_day();
+        assert_eq!((m.streak, m.lost), (5, None));
+        m.day_offset = 7;
+        m.check_day();
+        assert_eq!((m.streak, m.lost), (1, Some(5)));
+        m.revive();
+        assert_eq!((m.streak, m.lost), (6, None));
+    }
+
+    #[test]
+    fn shop_sells_once_then_toggles() {
+        let mut m = Meta { amber: 600, ..Default::default() };
+        assert!(matches!(m.shop(11), Sale::TooPoor(d) if d > 365 * 60));
+        assert!(matches!(m.shop(0), Sale::Bought));
+        assert_eq!((m.amber, m.sky), (100, Some(0)));
+        assert!(matches!(m.shop(0), Sale::Removed));
+        assert!(matches!(m.shop(0), Sale::Equipped));
+        assert_eq!(m.amber, 100);
+        assert!(SHOP.windows(2).all(|w| w[0].price <= w[1].price));
+        let mut n = Meta::default();
+        n.parse(&m.serialize());
+        assert_eq!((n.sky, n.has_bought(0)), (Some(0), true));
+        n.parse("sky=SKY: THE ACTUAL SUN\n"); // nice try
+        assert_eq!(n.sky, None);
+    }
+
+    #[test]
+    fn cookie_pays_exactly() {
+        let mut m = Meta::default();
+        (0..50).for_each(|_| { m.click_cookie(false); });
+        assert!((m.amber as f64 + m.crumbs - 10.0).abs() < 1e-6);
+        m.amber = 1000;
+        assert!(matches!(m.buy_upgrade(1), Sale::Bought));
+        assert_eq!((m.amber, m.ups[1]), (880, 1));
+        assert!(m.upgrade_cost(1) == 144);
+        let before = m.amber as f64 + m.crumbs;
+        (0..6000).for_each(|_| m.bake(1.0 / 60.0));
+        assert!((m.amber as f64 + m.crumbs - before - 1.0).abs() < 1e-3);
+        m.ups = [500; 7];
+        m.upgrade_cost(6); // absurd, but must not panic
+    }
+
+    /// Plays perfectly for eight hours a day: the top shelf must stay ridiculous but not impossible.
+    #[test]
+    fn the_sun_is_almost_unachievable() {
+        let mut m = Meta::default();
+        let mut mins = 0u64;
+        while m.amber < SHOP[11].price {
+            mins += 1;
+            m.earn(AMBER_PER_DAY as f64 / 480.0 + 60.0 * m.per_second() + 20.0 * m.per_click());
+            // Buy whatever pays for itself soonest, if it would pay off before the goal does.
+            let rate = |i: usize| UPGRADES[i].rate * 60.0 + UPGRADES[i].click * 20.0;
+            let i = (0..7).min_by(|a, b| {
+                let f = |i: usize| m.upgrade_cost(i) as f64 / rate(i);
+                f(*a).total_cmp(&f(*b))
+            }).unwrap();
+            let left = (SHOP[11].price - m.amber.min(SHOP[11].price)) as f64 / (60.0 * m.per_second() + 10.0);
+            if m.amber >= m.upgrade_cost(i) && (m.upgrade_cost(i) as f64 / rate(i)) < left {
+                m.amber -= m.upgrade_cost(i);
+                m.ups[i] += 1;
+            }
+            assert!(mins < 480 * 3650, "truly impossible");
+        }
+        let days = mins / 480;
+        println!("the sun: {days} working days, upgrades {:?}", m.ups);
+        assert!(days > 60, "too easy: {days} days");
+    }
+
+    #[test]
+    fn grief_is_finite() {
+        let mut m = rich();
+        m.lost = Some(9);
+        (0..GRIEF).for_each(|_| { m.command(); });
+        assert_eq!(m.lost, None);
+    }
+
+    #[test]
+    fn save_round_trips_and_tolerates_garbage() {
+        let mut m = rich();
+        for _ in 0..30 { m.pull(); }
+        m.owned.insert(8);
+        m.equip(8);
+        m.bump(Stat::VimEscapes);
+        m.lost = Some(3);
+        let text = m.serialize();
+        let mut n = Meta::default();
+        n.parse(&text);
+        assert_eq!(n.serialize(), text);
+        let mut g = Meta { amber: 7, ..Default::default() };
+        g.parse("amber=lots\nlevel.99=4\nlevel.0=4000000\nrex=COMIC SANS\ncomic=1\nmaterial=7\n???\n=\n");
+        assert_eq!((g.amber, g.rex, g.comic, g.material), (7, None, false, 0));
+        g.target(0); // must not overflow the shift
+    }
+
+    #[test]
+    fn calendar() {
+        assert_eq!(civil(1970, 1, 1), 0);
+        assert_eq!(civil(2000, 3, 1), 11017);
+        assert_eq!(civil(2027, 1, 1) - civil(2026, 12, 31), 1);
+    }
+}

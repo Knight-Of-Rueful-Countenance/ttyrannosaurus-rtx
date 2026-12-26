@@ -26,6 +26,7 @@ pub struct Globals {
     pub hole: [f32; 4],
     pub shocks: [[f32; 4]; 4],
     pub misc: [f32; 4],
+    pub extra: [f32; 4],
 }
 
 pub struct Quality {
