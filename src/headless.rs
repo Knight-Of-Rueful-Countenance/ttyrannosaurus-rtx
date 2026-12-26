@@ -1,7 +1,8 @@
 //! Scripted, windowless sessions: a real shell and real rendering, output to PNG.
 //!
 //!   type <text>      type text, one character every 60ms
-//!   key <enter|backspace|ctrl-l|ctrl-c>
+//!   key <enter|backspace|esc|up|down|left|right|ctrl-l|ctrl-c>
+//!   act <MENU ENTRY|MENU|DISMISS>   as if chosen from the menu
 //!   wait <seconds>   let the simulation and the shell run
 //!   quality <0-4> / material <0-4> / calm / meteor / hole / quake
 //!   shop / tab / down / buy   open the shop, switch tab, move the selection, buy it
@@ -12,7 +13,8 @@
 //!   expect <text>    fail unless the screen contains text
 //!   once <line>      fail unless exactly one screen line equals this
 use crate::meta::ITEMS;
-use crate::{default_quality, gpu::{Gpu, QUALITY}, Core, Opts};
+use crate::sim::{Action, ACTIONS};
+use crate::{default_quality, gpu::{Gpu, QUALITY}, Core, Opts, Ui};
 use std::time::{Duration, Instant};
 
 const FMT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -29,8 +31,8 @@ pub fn run(o: Opts) -> Result<(), String> {
     .ok_or("no GPU found")?;
     let mut gpu = Gpu::new(&adapter, FMT)?;
     println!("adapter: {} ({:?}, {:?})", gpu.info.name, gpu.info.device_type, gpu.info.backend);
-    let mut quality = o.quality.unwrap_or_else(|| default_quality(&gpu.info));
     let mut core = Core::new(&o, w, h)?;
+    core.quality = o.quality.unwrap_or_else(|| default_quality(&gpu.info));
     println!("grid: {}x{}", core.term.cols, core.term.rows);
     let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: None,
@@ -51,7 +53,8 @@ pub fn run(o: Opts) -> Result<(), String> {
             std::thread::sleep(Duration::from_millis(16));
         }
     }
-    fn draw(core: &mut Core, gpu: &mut Gpu, view: &wgpu::TextureView, w: u32, h: u32, q: usize) {
+    fn draw(core: &mut Core, gpu: &mut Gpu, view: &wgpu::TextureView, w: u32, h: u32) {
+        let q = core.quality;
         core.sim.hud = format!("{} -- FPS (HEADLESS)", QUALITY[q].name);
         core.sim.add_meta_hud();
         let inst = core.sim.instances(&mut core.lib);
@@ -68,23 +71,36 @@ pub fn run(o: Opts) -> Result<(), String> {
             "" | "#" => {}
             "type" => {
                 for c in arg.chars() {
-                    core.send(c.to_string().as_bytes());
+                    core.press(Ui::Other, c.to_string().as_bytes());
                     wait(&mut core, 0.06);
                 }
             }
             "key" => {
-                let b: &[u8] = match arg {
-                    "enter" => b"\r",
-                    "backspace" => b"\x7f",
-                    "ctrl-l" => b"\x0c",
-                    "ctrl-c" => b"\x03",
+                let (ui, b): (Ui, &[u8]) = match arg {
+                    "enter" => (Ui::Enter, b"\r"),
+                    "backspace" => (Ui::Other, b"\x7f"),
+                    "ctrl-l" => (Ui::Other, b"\x0c"),
+                    "ctrl-c" => (Ui::Other, b"\x03"),
+                    "esc" => (Ui::Esc, b"\x1b"),
+                    "up" => (Ui::Up, b"\x1b[A"),
+                    "down" => (Ui::Down, b"\x1b[B"),
+                    "left" => (Ui::Left, b"\x1b[D"),
+                    "right" => (Ui::Right, b"\x1b[C"),
                     _ => return Err(bad()),
                 };
-                core.send(b);
+                core.press(ui, b);
             }
             "wait" => wait(&mut core, arg.parse().map_err(|_| bad())?),
-            "quality" => quality = idx()?,
+            "quality" => core.quality = idx()?,
             "material" => core.sim.material = idx()?,
+            "act" => {
+                let a = match arg {
+                    "MENU" => Action::Menu,
+                    "DISMISS" => Action::Dismiss,
+                    _ => ACTIONS.iter().find(|e| e.name == arg).ok_or_else(bad)?.action,
+                };
+                core.act(a);
+            }
             "pull" => core.sim.pull(&core.audio),
             "shop" => core.sim.toggle_shop(),
             "tab" => core.sim.shop_flip(),
@@ -108,7 +124,7 @@ pub fn run(o: Opts) -> Result<(), String> {
                 core.sim.globals(w, h);
                 core.sim.set_mouse([x, y]);
                 if cmd == "click" {
-                    core.sim.click(&core.audio);
+                    core.click();
                 }
             }
             "calm" => core.sim.toggle_calm(),
@@ -121,22 +137,22 @@ pub fn run(o: Opts) -> Result<(), String> {
                 core.resize(r.parse().map_err(|_| bad())?, c.parse().map_err(|_| bad())?);
             }
             "shot" => {
-                draw(&mut core, &mut gpu, &view, w, h, quality);
+                draw(&mut core, &mut gpu, &view, w, h);
                 save(&gpu, &tex, w, h, arg)?;
                 println!("saved {arg}");
             }
             "bench" => {
                 let n: u32 = arg.parse().map_err(|_| bad())?;
-                draw(&mut core, &mut gpu, &view, w, h, quality);
+                draw(&mut core, &mut gpu, &view, w, h);
                 gpu.device.poll(wgpu::Maintain::Wait);
                 let t = Instant::now();
                 for _ in 0..n {
                     core.tick(1.0 / 60.0);
-                    draw(&mut core, &mut gpu, &view, w, h, quality);
+                    draw(&mut core, &mut gpu, &view, w, h);
                     gpu.device.poll(wgpu::Maintain::Wait);
                 }
                 let ms = t.elapsed().as_secs_f32() * 1000.0 / n as f32;
-                println!("{:<10} {ms:8.1} ms/frame  {:6.1} fps", QUALITY[quality].name, 1000.0 / ms);
+                println!("{:<10} {ms:8.1} ms/frame  {:6.1} fps", QUALITY[core.quality].name, 1000.0 / ms);
             }
             "once" => {
                 let s = core.term.parser.screen().contents();

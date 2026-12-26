@@ -8,22 +8,14 @@ A terminal emulator where every character is a 3D object. It runs a real shell. 
 
 `--help` lists every option.
 
-## Keys (Ctrl+Shift+...)
+## Finding things
 
-| Key | Does |
-|---|---|
-| Q | Cycle quality: POTATO, GAMER, RTX ON, RTX ONNER, 5090 |
-| M | Cycle material: chrome, gold, glass, meat, sensible matte |
-| A | Calm mode: no animation, strings and choir only |
-| S / O | Toggle all sound / just the orchestra |
-| C / V | Copy the whole screen / paste |
-| H | The Amber Shoppe (arrows and Enter, or click) |
-| G | Fossil Pull, 160 Amber |
-| P | Extinction Pass |
-| D / F / T | Cycle dinosaur / font / meteor skin |
-| R | Revive the dinosaur |
-| W / X | Watch an ad / close whatever is in the way |
-| K / B / E | Meteor / black hole / earthquake, on demand |
+**Ctrl+Shift+Space** opens a menu of everything, with shortcuts. The same menu is behind the **?** button
+in the bottom right, next to calm mode, sound, eggs, the shop and the pass. Hover for names.
+
+New players get a short tutorial from the dinosaur (Ctrl+Shift+X skips it), and a few hints that each
+appear once. An open menu borrows the arrow keys, Enter and Esc; typing anything else closes it and goes
+to the shell.
 
 Ctrl +/- changes text size. The mouse wheel scrolls back.
 
@@ -41,6 +33,7 @@ All of it is decoration: effects react to what is on screen and never change wha
 
 - **No real money, ever.** Amber comes from typing, quests, daily streaks, ads and the cookie. The
   BUY PREMIUM button plays a trombone.
+- **Discovery quests** in the Extinction Pass pay 60 Amber each for trying features.
 - **Fossil Pulls:** 70% common, 22% rare, 7% epic, 1% legendary. The 90th pull without a legendary
   is always Comic Sans. Duplicates pay a partial refund.
 - **The Shoppe** sells skies and typing sounds from 500 to 65,000,000 Amber.

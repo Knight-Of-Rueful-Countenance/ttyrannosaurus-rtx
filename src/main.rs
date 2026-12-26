@@ -13,7 +13,7 @@ use audio::Audio;
 use gpu::{Gpu, QUALITY};
 use mesh::Library;
 use meta::Meta;
-use sim::{Sim, MATERIALS};
+use sim::{Action, Hint, Sim, ACTIONS, MATERIALS};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use term::Term;
@@ -40,11 +40,7 @@ usage: trtx [options] [-- shell args...]
   --script <file>    render a scripted session without a window (see headless.rs)
   --size <WxH>       frame size for --script (default 1280x720)
 
-keys (all Ctrl+Shift): Q quality  M material  A calm  S sound  O orchestra  C copy screen  V paste
-                       G fossil pull  P extinction pass  H shop (arrows, Enter)
-                        R revive  W watch ad  X close overlay
-                       D dinosaur  F font  T meteor skin
-                       K meteor  B black hole  E earthquake   (Ctrl +/- resizes text)";
+keys: Ctrl+Shift+Space opens a menu of everything. Ctrl +/- resizes text. Ctrl+Shift plus:";
 
 pub struct Opts {
     quality: Option<usize>,
@@ -81,6 +77,10 @@ fn parse_args() -> Result<Opts, String> {
         match k.as_str() {
             "-h" | "--help" => {
                 println!("{HELP}");
+                for e in &ACTIONS {
+                    println!("  {}  {}", e.key, e.name.to_lowercase());
+                }
+                println!("  X  close whatever is in the way");
                 std::process::exit(0);
             }
             "--quality" => o.quality = Some(idx(val()?)?),
@@ -116,7 +116,20 @@ pub struct Core {
     pub lib: Library,
     pub audio: Audio,
     pub scroll: usize,
+    pub quality: usize,
     dirty: bool,
+}
+
+/// What a key press means to an open menu.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Ui {
+    Up,
+    Down,
+    Left,
+    Right,
+    Enter,
+    Esc,
+    Other,
 }
 
 /// Breathing room around the text so the swaying camera never crops it.
@@ -140,7 +153,7 @@ impl Core {
         }
         sim.calm = o.calm;
         let audio = if o.script.is_some() { Audio::silent() } else { Audio::new(o.mute, o.music) };
-        Ok(Core { term: Term::spawn(&o.shell, rows, cols)?, sim, lib, audio, scroll: 0, dirty: true })
+        Ok(Core { term: Term::spawn(&o.shell, rows, cols)?, sim, lib, audio, scroll: 0, quality: 0, dirty: true })
     }
 
     /// Line under the cursor, i.e. what is about to be executed.
@@ -154,6 +167,137 @@ impl Core {
             first -= 1;
         }
         s.rows(0, self.term.cols).skip(first as usize).take((last - first + 1) as usize).collect()
+    }
+
+    /// Do one of the things in the menu.
+    pub fn act(&mut self, a: Action) {
+        let white = [0.8, 0.9, 1.0];
+        let calm = self.sim.calm;
+        let sim = &mut self.sim;
+        match a {
+            Action::Menu => sim.toggle_menu(),
+            Action::Dismiss => sim.dismiss(),
+            Action::Calm => sim.toggle_calm(),
+            Action::Pull => sim.pull(&self.audio),
+            Action::Pass => sim.toggle_pass(),
+            Action::Shop => {
+                sim.toggle_shop();
+                if sim.shop_open {
+                    sim.meta.discover(0);
+                }
+            }
+            Action::Ad => {
+                sim.show_ad();
+                if !calm {
+                    sim.meta.discover(4);
+                }
+            }
+            Action::Revive if !calm => sim.meta.revive(),
+            Action::Revive => {}
+            Action::Meteor => {
+                sim.meteor(1);
+                if !calm {
+                    sim.meta.discover(2);
+                }
+            }
+            Action::BlackHole => sim.black_hole(&self.audio),
+            Action::Earthquake => sim.earthquake(1.5),
+            Action::Quality => {
+                self.quality = (self.quality + 1) % QUALITY.len();
+                sim.popup(QUALITY[self.quality].name, [1.0, 0.7, 0.1]);
+            }
+            Action::Letters => {
+                sim.material = sim.meta.next_material();
+                sim.popup(MATERIALS[sim.material], white);
+                if MATERIALS[sim.material] == "MEAT" {
+                    sim.meta.discover(1);
+                }
+            }
+            Action::Sound => {
+                let on = self.audio.toggle_sound();
+                sim.popup(if on { "LOUD" } else { "SHHH" }, white);
+            }
+            Action::Orchestra => {
+                let on = self.audio.toggle_music();
+                sim.popup(if on { "MAESTRO" } else { "ORCHESTRA FIRED" }, white);
+                if !on {
+                    sim.meta.discover(3);
+                }
+            }
+            Action::Dinosaur => {
+                let n = sim.meta.next_rex();
+                sim.popup(n, white);
+            }
+            Action::Font => {
+                let n = sim.meta.toggle_font();
+                sim.popup(n, white);
+            }
+            Action::MeteorSkin => {
+                let n = sim.meta.next_meteor();
+                sim.popup(n, white);
+            }
+            Action::Copy => {
+                let text = self.term.parser.screen().contents();
+                if arboard::Clipboard::new().and_then(|mut c| c.set_text(text)).is_ok() {
+                    sim.popup("COPIED", white);
+                }
+            }
+            Action::Paste => {
+                if let Ok(t) = arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+                    self.paste(&t);
+                }
+            }
+        }
+    }
+
+    pub fn click(&mut self) {
+        if let Some(a) = self.sim.click(&self.audio) {
+            self.act(a);
+        }
+    }
+
+    /// A key press: an open menu gets first refusal, everything else goes to the shell.
+    pub fn press(&mut self, ui: Ui, bytes: &[u8]) {
+        if !self.menu_key(ui) {
+            self.send(bytes);
+        }
+    }
+
+    /// Only panels the user opened take keys, and only navigation keys. Typing anything else
+    /// closes the panel and still reaches the shell. Ads never take keys.
+    fn menu_key(&mut self, ui: Ui) -> bool {
+        let sim = &mut self.sim;
+        if ui == Ui::Esc {
+            return sim.close_opened();
+        }
+        if sim.menu_open {
+            match ui {
+                Ui::Up => sim.menu_move(0, -1),
+                Ui::Down => sim.menu_move(0, 1),
+                Ui::Left => sim.menu_move(-1, 0),
+                Ui::Right => sim.menu_move(1, 0),
+                Ui::Enter => {
+                    let a = sim.menu_take();
+                    self.act(a);
+                }
+                _ => return !sim.close_opened(),
+            }
+            return true;
+        }
+        if sim.shop_open {
+            match ui {
+                Ui::Up => sim.shop_move(-1),
+                Ui::Down => sim.shop_move(1),
+                Ui::Left | Ui::Right => sim.shop_flip(),
+                Ui::Enter => sim.shop_buy(&self.audio),
+                _ => return !sim.close_opened(),
+            }
+            return true;
+        }
+        if sim.pass_is_open() {
+            sim.close_opened();
+        }
+        false
     }
 
     /// Send bytes typed by the user to the shell, with appropriate ceremony.
@@ -186,6 +330,9 @@ impl Core {
         if n != self.scroll {
             self.term.parser.screen_mut().set_scrollback(n);
             self.scroll = self.term.parser.screen().scrollback();
+            if self.scroll >= self.term.rows as usize {
+                self.sim.hint(Hint::Copy);
+            }
             self.dirty = true;
         }
     }
@@ -202,6 +349,7 @@ impl Core {
             self.dirty = false;
             self.sim.sync(&self.term, &mut self.lib, &self.audio);
         }
+        self.sim.muted = self.audio.is_muted();
         self.sim.update(dt, &self.audio);
         self.audio.set_mix(self.sim.mix());
     }
@@ -238,7 +386,8 @@ struct App {
     win: Option<Win>,
     error: Option<String>,
     mods: ModifiersState,
-    quality: usize,
+    /// Seconds spent at an embarrassing frame rate.
+    slow: f32,
     cell: f32,
     last: Instant,
     fps: f32,
@@ -275,9 +424,10 @@ impl App {
             desired_maximum_frame_latency: 1,
         };
         surface.configure(&gpu.device, &cfg);
-        self.quality = self.opts.quality.unwrap_or_else(|| default_quality(&gpu.info));
+        let quality = self.opts.quality.unwrap_or_else(|| default_quality(&gpu.info));
         self.cell = self.opts.cell * window.scale_factor() as f32;
         let mut core = Core::new(&Opts { cell: self.cell, ..std::mem::replace(&mut self.opts, blank()) }, cfg.width, cfg.height)?;
+        core.quality = quality;
         core.sim.popup("TTYRANNOSAURUS RTX", [0.2, 1.0, 0.35]);
         window.set_title(&format!("TTYrannosaurus RTX  |  {}", gpu.info.name));
         Ok(Win { window, surface, cfg, gpu, core })
@@ -295,12 +445,16 @@ impl App {
         self.last = Instant::now();
         self.fps += (1.0 / dt.max(1e-3) - self.fps) * 0.08;
         let Some(w) = &mut self.win else { return };
-        w.core.sim.hud = format!("{} {:.0} FPS {}", QUALITY[self.quality].name, self.fps, fps_joke(self.fps));
+        w.core.sim.hud = format!("{} {:.0} FPS {}", QUALITY[w.core.quality].name, self.fps, fps_joke(self.fps));
         w.core.sim.add_meta_hud();
         w.core.tick(dt);
         if self.occluded || w.window.is_minimized() == Some(true) {
             std::thread::sleep(Duration::from_millis(50));
             return;
+        }
+        self.slow = if self.fps < 20.0 && w.core.quality > 0 { self.slow + dt } else { 0.0 };
+        if self.slow > 5.0 {
+            w.core.sim.hint(Hint::Quality);
         }
         let frame = match w.surface.get_current_texture() {
             Ok(f) => f,
@@ -309,79 +463,15 @@ impl App {
         let view = frame.texture.create_view(&Default::default());
         let inst = w.core.sim.instances(&mut w.core.lib);
         let g = w.core.sim.globals(w.cfg.width, w.cfg.height);
-        w.gpu.render(&view, w.cfg.width, w.cfg.height, self.quality, &w.core.lib, &inst, g);
+        w.gpu.render(&view, w.cfg.width, w.cfg.height, w.core.quality, &w.core.lib, &inst, g);
         frame.present();
-    }
-
-    /// Ctrl+Shift shortcuts. Returns true when the key was ours.
-    fn shortcut(&mut self, code: KeyCode) -> bool {
-        let Some(w) = &mut self.win else { return false };
-        let core = &mut w.core;
-        let white = [0.8, 0.9, 1.0];
-        match code {
-            KeyCode::KeyQ => {
-                self.quality = (self.quality + 1) % QUALITY.len();
-                core.sim.popup(QUALITY[self.quality].name, [1.0, 0.7, 0.1]);
-            }
-            KeyCode::KeyM => {
-                core.sim.material = core.sim.meta.next_material();
-                core.sim.popup(MATERIALS[core.sim.material], white);
-            }
-            KeyCode::KeyA => core.sim.toggle_calm(),
-            KeyCode::KeyS => {
-                let on = core.audio.toggle_sound();
-                core.sim.popup(if on { "LOUD" } else { "SHHH" }, white);
-            }
-            KeyCode::KeyO => {
-                let on = core.audio.toggle_music();
-                core.sim.popup(if on { "MAESTRO" } else { "ORCHESTRA FIRED" }, white);
-            }
-            KeyCode::KeyG => core.sim.pull(&core.audio),
-            KeyCode::KeyP => core.sim.toggle_pass(),
-            KeyCode::KeyH => core.sim.toggle_shop(),
-            KeyCode::ArrowUp if core.sim.shop_open => core.sim.shop_move(-1),
-            KeyCode::ArrowDown if core.sim.shop_open => core.sim.shop_move(1),
-            KeyCode::ArrowLeft | KeyCode::ArrowRight if core.sim.shop_open => core.sim.shop_flip(),
-            KeyCode::Enter if core.sim.shop_open => core.sim.shop_buy(&core.audio),
-            KeyCode::KeyR => core.sim.meta.revive(),
-            KeyCode::KeyW => core.sim.show_ad(),
-            KeyCode::KeyX => core.sim.dismiss(),
-            KeyCode::KeyD => {
-                let n = core.sim.meta.next_rex();
-                core.sim.popup(n, white);
-            }
-            KeyCode::KeyF => {
-                let n = core.sim.meta.toggle_font();
-                core.sim.popup(n, white);
-            }
-            KeyCode::KeyT => {
-                let n = core.sim.meta.next_meteor();
-                core.sim.popup(n, white);
-            }
-            KeyCode::KeyK => core.sim.meteor(1),
-            KeyCode::KeyB => core.sim.black_hole(&core.audio),
-            KeyCode::KeyE => core.sim.earthquake(1.5),
-            KeyCode::KeyC => {
-                let text = core.term.parser.screen().contents();
-                if arboard::Clipboard::new().and_then(|mut c| c.set_text(text)).is_ok() {
-                    core.sim.popup("COPIED", white);
-                }
-            }
-            KeyCode::KeyV => {
-                if let Ok(t) = arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
-                    core.paste(&t);
-                }
-            }
-            _ => return false,
-        }
-        true
     }
 
     fn key(&mut self, e: KeyEvent) {
         let (ctrl, shift) = (self.mods.control_key(), self.mods.shift_key());
         if let PhysicalKey::Code(code) = e.physical_key {
-            if ctrl && shift && self.shortcut(code) {
-                return;
+            if let (true, true, Some(a), Some(w)) = (ctrl, shift, shortcut(code), &mut self.win) {
+                return w.core.act(a);
             }
             let zoom = match code {
                 KeyCode::Equal | KeyCode::NumpadAdd => 2.0,
@@ -396,8 +486,27 @@ impl App {
         let Some(w) = &mut self.win else { return };
         let app = w.core.term.parser.screen().application_cursor();
         if let Some(b) = encode(&e.logical_key, e.text.as_deref(), self.mods, app) {
-            w.core.send(&b);
+            let ui = match &e.logical_key {
+                Key::Named(NamedKey::ArrowUp) => Ui::Up,
+                Key::Named(NamedKey::ArrowDown) => Ui::Down,
+                Key::Named(NamedKey::ArrowLeft) => Ui::Left,
+                Key::Named(NamedKey::ArrowRight) => Ui::Right,
+                Key::Named(NamedKey::Enter) => Ui::Enter,
+                Key::Named(NamedKey::Escape) => Ui::Esc,
+                _ => Ui::Other,
+            };
+            w.core.press(ui, &b);
         }
+    }
+}
+
+/// Ctrl+Shift+this.
+fn shortcut(code: KeyCode) -> Option<Action> {
+    match code {
+        KeyCode::Space => Some(Action::Menu),
+        KeyCode::KeyX => Some(Action::Dismiss),
+        // Physical keys are named KeyA to KeyZ.
+        _ => format!("{code:?}").strip_prefix("Key").and_then(|k| k.chars().next()).and_then(Action::from_key),
     }
 }
 
@@ -492,9 +601,14 @@ impl ApplicationHandler for App {
                     w.core.sim.set_mouse(uv);
                 }
             }
+            WindowEvent::CursorLeft { .. } => {
+                if let Some(w) = &mut self.win {
+                    w.core.sim.set_mouse([-1.0, -1.0]);
+                }
+            }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                 if let Some(w) = &mut self.win {
-                    w.core.sim.click(&w.core.audio);
+                    w.core.click();
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -553,7 +667,7 @@ fn run() -> Result<(), String> {
         win: None,
         error: None,
         mods: Default::default(),
-        quality: 0,
+        slow: 0.0,
         last: Instant::now(),
         fps: 60.0,
         occluded: false,

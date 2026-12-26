@@ -145,6 +145,18 @@ pub const QUESTS: [(Stat, u64, &str); 7] = [
     (Stat::VimEscapes, 1, "EXIT VIM UNASSISTED x{}"),
 ];
 
+/// One-off quests that exist to make people press things.
+pub const DISCOVERIES: [&str; 5] = [
+    "OPEN THE SHOP",
+    "CHANGE YOUR LETTERS TO MEAT",
+    "SUMMON A METEOR",
+    "FIRE THE ORCHESTRA",
+    "WATCH AN AD VOLUNTARILY",
+];
+pub const DISCOVERY_REWARD: u64 = 60;
+/// Value of `tutorial` once it is over.
+pub const DONE: u32 = 4;
+
 pub struct Pull {
     pub item: usize,
     pub refund: Option<u64>,
@@ -173,6 +185,11 @@ pub struct Meta {
     pub material: usize,
     pub ups: [u32; 7],
     pub clicks: u64,
+    /// Current lesson, or DONE.
+    pub tutorial: u32,
+    /// Bit sets: hints already shown, discoveries already made.
+    hints: u32,
+    found: u32,
     /// Fraction of an Amber not paid out yet.
     crumbs: f64,
     pub counts: [u64; 7],
@@ -222,6 +239,10 @@ impl Meta {
         let mut m = Meta { amber: 2 * PULL_COST, rng: seed, ..Default::default() };
         if let Some(text) = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()) {
             m.parse(&text);
+            // Saves from before the tutorial belong to people who already found their way around.
+            if m.pulls > 0 && !text.contains("tutorial=") {
+                m.tutorial = DONE;
+            }
         }
         m.path = path;
         m
@@ -244,6 +265,9 @@ impl Meta {
                 "pulls" => self.pulls = small.unwrap_or(0),
                 "lost" => self.lost = small,
                 "clicks" => self.clicks = n.unwrap_or(0),
+                "tutorial" => self.tutorial = small.unwrap_or(0).min(DONE),
+                "hints" => self.hints = small.unwrap_or(0),
+                "found" => self.found = small.unwrap_or(0),
                 "grief" => self.grief = small.unwrap_or(0),
                 "since_ad" => self.since_ad = small.unwrap_or(0),
                 "owned" => self.owned.extend(item(v)),
@@ -304,7 +328,7 @@ impl Meta {
         for i in 0..7 {
             s += &format!("count.{i}={}\nlevel.{i}={}\nup.{i}={}\n", self.counts[i], self.levels[i], self.ups[i]);
         }
-        s += &format!("clicks={}\n", self.clicks);
+        s += &format!("clicks={}\ntutorial={}\nhints={}\nfound={}\n", self.clicks, self.tutorial, self.hints, self.found);
         s
     }
 
@@ -530,11 +554,49 @@ impl Meta {
         ad
     }
 
+    /// The tutorial's egg is on the house.
+    fn free_pull(&self) -> bool {
+        self.tutorial == 2
+    }
+    pub fn can_pull(&self) -> bool {
+        self.free_pull() || self.amber >= PULL_COST
+    }
+
+    pub fn set_tutorial(&mut self, step: u32) {
+        self.tutorial = step;
+        self.dirty = true;
+    }
+
+    /// True the first time each hint is asked about, never again.
+    pub fn first_hint(&mut self, i: u32) -> bool {
+        let new = self.hints & (1 << i) == 0;
+        self.hints |= 1 << i;
+        self.dirty |= new;
+        new
+    }
+
+    pub fn found(&self, i: usize) -> bool {
+        self.found & (1 << i) != 0
+    }
+
+    pub fn discover(&mut self, i: usize) {
+        if !self.found(i) {
+            self.found |= 1 << i;
+            self.amber += DISCOVERY_REWARD;
+            self.toasts.push_back(format!("DISCOVERED: {}. +{DISCOVERY_REWARD} AMBER", DISCOVERIES[i]));
+            self.gain(100);
+        }
+    }
+
     pub fn pull(&mut self) -> Option<Pull> {
-        if self.amber < PULL_COST {
+        if !self.can_pull() {
             return None;
         }
-        self.amber -= PULL_COST;
+        if self.free_pull() {
+            self.tutorial = 3;
+        } else {
+            self.amber -= PULL_COST;
+        }
         self.pulls += 1;
         self.pity += 1;
         let item = if self.pity >= PITY {
@@ -731,6 +793,21 @@ mod tests {
         let days = mins / 480;
         println!("the sun: {days} working days, upgrades {:?}", m.ups);
         assert!(days > 60, "too easy: {days} days");
+    }
+
+    #[test]
+    fn discoveries_pay_once_and_persist() {
+        let mut m = Meta::default();
+        m.discover(1);
+        let amber = m.amber;
+        m.discover(1);
+        assert_eq!(m.amber, amber);
+        assert!(m.first_hint(3) && !m.first_hint(3));
+        m.set_tutorial(2);
+        let mut n = Meta::default();
+        n.parse(&m.serialize());
+        assert!(n.found(1) && !n.found(0) && !n.first_hint(3) && n.first_hint(0));
+        assert_eq!(n.tutorial, 2);
     }
 
     #[test]

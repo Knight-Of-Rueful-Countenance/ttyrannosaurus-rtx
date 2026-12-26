@@ -47,7 +47,9 @@ pub struct Audio {
 
 impl Audio {
     pub fn silent() -> Self {
-        Audio { shared: Default::default(), stream: None }
+        let shared: Arc<Shared> = Default::default();
+        shared.music.store(true, Relaxed);
+        Audio { shared, stream: None }
     }
 
     pub fn new(muted: bool, music: bool) -> Self {
@@ -66,6 +68,10 @@ impl Audio {
     /// Flips a switch and returns whether sound is now on.
     pub fn toggle_sound(&self) -> bool {
         self.shared.muted.fetch_xor(true, Relaxed)
+    }
+
+    pub fn is_muted(&self) -> bool {
+        self.shared.muted.load(Relaxed)
     }
 
     pub fn toggle_music(&self) -> bool {

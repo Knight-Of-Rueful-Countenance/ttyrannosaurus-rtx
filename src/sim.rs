@@ -1,8 +1,11 @@
 //! Physics for text. Written with a straight face.
+mod guide;
+pub use guide::{Action, Hint, ACTIONS};
+
 use crate::audio::{Audio, Sfx};
 use crate::gpu::{Globals, Instance};
 use crate::mesh::{Library, CHIPS, COOKIE, CUBE, METEOR, REX};
-use crate::meta::{Kind, Meta, Sale, Stat, Ware, AD_REWARD, ITEMS, PULL_COST, QUESTS, RARITY, SHOP, TIERS, UPGRADES};
+use crate::meta::{Kind, Meta, Sale, Stat, Ware, AD_REWARD, DISCOVERIES, DISCOVERY_REWARD, DONE, ITEMS, PULL_COST, QUESTS, RARITY, SHOP, TIERS, UPGRADES};
 use crate::term::Term;
 use glam::{vec3, vec4, EulerRot, Mat4, Quat, Vec3};
 use std::collections::VecDeque;
@@ -132,6 +135,16 @@ pub struct Sim {
     ad: Option<Ad>,
     pass_open: bool,
     pub shop_open: bool,
+    pub menu_open: bool,
+    menu_sel: usize,
+    pub muted: bool,
+    /// A full-screen app is running.
+    alt: bool,
+    lesson_keys: u32,
+    lesson_t: f32,
+    /// Did the current command fail, and how many have in a row.
+    erred: bool,
+    err_run: u32,
     shop_sel: usize,
     /// 0 = stuff, 1 = cookie upgrades
     shop_tab: usize,
@@ -218,6 +231,14 @@ impl Sim {
             ad: None,
             pass_open: false,
             shop_open: false,
+            menu_open: false,
+            menu_sel: 0,
+            muted: false,
+            alt: false,
+            lesson_keys: 0,
+            lesson_t: 0.0,
+            erred: false,
+            err_run: 0,
             shop_sel: 0,
             shop_tab: 0,
             cookie_hit: 0.0,
@@ -325,7 +346,23 @@ impl Sim {
     }
 
     fn close_panels(&mut self) {
-        (self.ad, self.pass_open, self.shop_open) = (None, false, false);
+        (self.ad, self.pass_open, self.shop_open, self.menu_open) = (None, false, false, false);
+    }
+
+    fn panel_open(&self) -> bool {
+        self.ad.is_some() || self.pass_open || self.shop_open || self.menu_open
+    }
+
+    /// Panels the user opened on purpose, which may therefore borrow a few keys.
+    pub fn close_opened(&mut self) -> bool {
+        let open = self.pass_open || self.shop_open || self.menu_open;
+        if open {
+            self.close_panels();
+        }
+        open
+    }
+    pub fn pass_is_open(&self) -> bool {
+        self.pass_open
     }
 
     pub fn shop_move(&mut self, d: isize) {
@@ -348,12 +385,18 @@ impl Sim {
         self.golden < 0.0
     }
 
+    fn over_cookie(&self) -> bool {
+        let p = self.cookie_pos();
+        self.mouse_at(p.z).distance(p) < 0.95
+    }
+
     /// Returns false if the mouse was somewhere more productive.
     fn click_cookie(&mut self, audio: &Audio) -> bool {
         let p = self.cookie_pos();
-        if self.calm || self.mouse_at(p.z).distance(p) > 0.95 {
+        if self.calm || !self.over_cookie() {
             return false;
         }
+        self.lesson_cookie();
         let gold = self.is_golden();
         let x = self.meta.click_cookie(gold);
         self.cookie_hit = 1.0;
@@ -425,6 +468,8 @@ impl Sim {
     pub fn dismiss(&mut self) {
         if self.ad.take().is_some() {
             self.meta.toasts.push_back("AD SKIPPED. OUR SPONSORS ARE CRYING.".into());
+        } else if !self.panel_open() {
+            self.skip_tutorial();
         }
         self.close_panels();
         self.popups.clear();
@@ -454,7 +499,19 @@ impl Sim {
         eye + d * ((z - eye.z) / d.z)
     }
 
-    pub fn click(&mut self, audio: &Audio) {
+    /// Handles a left click, returning anything that needs more than the simulation to carry out.
+    pub fn click(&mut self, audio: &Audio) -> Option<Action> {
+        if let Some(a) = self.click_bar() {
+            return Some(a);
+        }
+        if self.menu_open {
+            return self.click_menu();
+        }
+        self.click_panels(audio);
+        None
+    }
+
+    fn click_panels(&mut self, audio: &Audio) {
         let (_, h) = self.panel_half();
         let m = self.mouse_at(PANEL_Z + 0.5);
         if self.click_cookie(audio) {
@@ -489,6 +546,7 @@ impl Sim {
 
     fn step_meta(&mut self, dt: f32, audio: &Audio) {
         self.meta.bake(dt);
+        self.step_guide(dt);
         self.cookie_hit = (self.cookie_hit - dt * 6.0).max(0.0);
         self.golden -= dt;
         if self.golden < -13.0 {
@@ -526,7 +584,7 @@ impl Sim {
         if let Some(t) = &mut self.toast {
             t.1 += dt;
         }
-        if self.toast.as_ref().is_none_or(|t| t.1 > 2.4) {
+        if self.toast.as_ref().is_none_or(|t| t.1 > toast_time(&t.0)) {
             self.toast = self.meta.toasts.pop_front().map(|t| (t, 0.0));
         }
 
@@ -705,6 +763,7 @@ impl Sim {
             self.earthquake(0.6);
         }
         let alt = screen.alternate_screen();
+        self.alt = alt;
         if alt {
             // Somebody is trying to work in a full-screen app. Even we have limits.
             self.close_panels();
@@ -847,6 +906,13 @@ impl Sim {
             }
             if failed {
                 self.meta.bump(Stat::Errors);
+                if !self.erred {
+                    self.erred = true;
+                    self.err_run += 1;
+                    if self.err_run == 3 {
+                        self.hint(Hint::Calm);
+                    }
+                }
             }
             if failed && self.fail_cd <= 0.0 && self.meteors.is_empty() {
                 self.fail_cd = 3.0;
@@ -867,6 +933,7 @@ impl Sim {
         self.idle = 0.0;
         self.rex_hop = 1.0;
         self.meta.key();
+        self.lesson_key();
         if backspace {
             self.meta.bump(Stat::Regrets);
             self.combo = 0;
@@ -900,8 +967,15 @@ impl Sim {
                 _ => {}
             }
             self.in_vim = ["vim", "vi", "nvim"].contains(&first) as u8;
-            if self.meta.command() {
+            if !std::mem::take(&mut self.erred) {
+                self.err_run = 0;
+            }
+            // Nobody gets an ad in the middle of a lesson.
+            if self.meta.command() && self.meta.tutorial == DONE {
                 self.show_ad();
+            }
+            if self.meta.amber >= PULL_COST {
+                self.hint(Hint::Pull);
             }
         }
         if self.calm {
@@ -1359,19 +1433,23 @@ impl Sim {
         let y = -(self.rows as f32) / 2.0 - 0.75;
         let half = self.cols as f32 * self.cw / 2.0;
         let hud = self.hud.clone();
-        let w = hud.chars().count() as f32 * self.cw * 0.62;
-        self.text(&mut out, lib, &hud, vec3(-half + w / 2.0, y, 0.0), 0.62, Quat::IDENTITY, [0.9, 0.15, 0.75], 0.7, 4.0);
+        let n = hud.chars().count().max(1) as f32 * self.cw;
+        let size = 0.62f32.min((half * 2.0 - self.bar_width() - 0.6).max(1.0) / n);
+        let w = n * size;
+        self.text(&mut out, lib, &hud, vec3(-half + w / 2.0, y, 0.0), size, Quat::IDENTITY, [0.9, 0.15, 0.75], 0.7, 4.0);
         if self.combo >= 5 && !self.calm {
             let s = format!("COMBO x{}", self.combo);
             let size = (0.8 + self.combo as f32 * 0.012).min(1.6) * (1.0 + self.rex_hop * 0.25);
             let w = s.len() as f32 * self.cw * size;
             let hue = self.time * 5.0;
             let col = [0.0, 2.1, 4.2].map(|p: f32| 0.5 + 0.5 * (hue + p).cos());
-            self.text(&mut out, lib, &s, vec3(half - 2.2 - w / 2.0, y + size * 0.25, 0.4), size, Quat::from_rotation_z(0.05 * (self.time * 8.0).sin()), col, 0.9, 1.0);
+            self.text(&mut out, lib, &s, vec3(half - self.bar_width() - w / 2.0, y + size * 0.25 + if half < 17.0 { 1.3 } else { 0.0 }, 0.4), size, Quat::from_rotation_z(0.05 * (self.time * 8.0).sin()), col, 0.9, 1.0);
         }
         if !self.calm {
             self.cookie(&mut out, lib);
         }
+        self.draw_bar(&mut out, lib);
+        self.draw_lesson(&mut out, lib);
         self.overlays(&mut out, lib);
         if let Some(p) = &self.popup {
             let n = p.text.chars().count() as f32;
@@ -1439,8 +1517,9 @@ impl Sim {
         let (white, gold, dim) = ([0.75, 0.85, 1.0], [1.0, 0.6, 0.1], [0.35, 0.4, 0.55]);
         let pulse = 1.0 + 0.06 * (self.time * 7.0).sin();
         if let Some((t, age)) = &self.toast {
-            let slide = (1.0 - age * 6.0).max(0.0) + ((age - 2.1) * 4.0).max(0.0);
-            let y = -(self.rows as f32) / 2.0 + 0.35 - slide * 2.5;
+            let slide = (1.0 - age * 6.0).max(0.0) + ((age - toast_time(t) + 0.3) * 4.0).max(0.0);
+            // At the top: the bottom is where people are typing.
+            let y = self.rows as f32 / 2.0 - 0.1 + slide * 2.5;
             let n = t.chars().count() as f32;
             let size = (0.85f32).min(w * 1.7 / (n * self.cw));
             out[CUBE as usize].push(slab(vec3(0.0, y, 1.0), [n * self.cw * size + 0.8, size + 0.25, 0.1], [0.05, 0.02, 0.09], 0.4));
@@ -1463,11 +1542,14 @@ impl Sim {
                 glow: 0.2 + 1.6 * k * k,
             });
         }
-        if self.ad.is_none() && !self.pass_open && !self.shop_open {
+        if !self.panel_open() {
             return;
         }
         out[CUBE as usize].push(slab(vec3(0.0, 0.0, z - 0.6), [w * 2.0 + 0.4, h * 2.0 + 0.4, 0.2], gold, 0.5));
         out[CUBE as usize].push(slab(vec3(0.0, 0.0, z - 0.45), [w * 2.0, h * 2.0, 0.2], [0.02, 0.012, 0.05], 0.4));
+        if self.menu_open {
+            return self.draw_menu(out, lib);
+        }
         let button = |out: &mut Vec<Vec<Instance>>, lib: &mut Library, s: &str| {
             let y = -h + 1.4;
             out[CUBE as usize].push(slab(vec3(0.0, y, z), [11.0f32.min(w * 1.8) * pulse, 1.7 * pulse, 0.5], [0.05, 0.75, 0.2], 0.4));
@@ -1522,7 +1604,7 @@ impl Sim {
                 }
                 self.fitted(out, lib, &format!("{:<38}{state:>12}", it.name), vec3(0.0, y, z), row * 0.7, w * 1.85, col, if sel { 0.8 } else { 0.4 });
             }
-            self.fitted(out, lib, "CTRL+SHIFT+ARROWS / ENTER, OR CLICK. NO REFUNDS.", vec3(0.0, -h * 0.94, z), 0.55, w * 1.8, dim, 0.6);
+            self.fitted(out, lib, "ARROWS AND ENTER, OR CLICK. ESC TO LEAVE. NO REFUNDS.", vec3(0.0, -h * 0.94, z), 0.55, w * 1.8, dim, 0.6);
         } else {
             let m = &self.meta;
             self.fitted(out, lib, "THE EXTINCTION PASS", vec3(0.0, h * 0.82, z + 0.2), 1.9, w * 1.7, gold, 0.6);
@@ -1533,11 +1615,17 @@ impl Sim {
             let bw = w * 1.7;
             out[CUBE as usize].push(slab(vec3(0.0, h * 0.47, z - 0.3), [bw, 0.35, 0.1], [0.1, 0.1, 0.16], 0.4));
             out[CUBE as usize].push(slab(vec3(-bw * (1.0 - f) / 2.0, h * 0.47, z - 0.2), [bw * f, 0.35, 0.2], [0.1, 1.0, 0.35], 0.9));
-            let row = (h * 0.95 / QUESTS.len() as f32).min(1.4);
+            let row = (h * 1.02 / (QUESTS.len() + DISCOVERIES.len()) as f32).min(1.4);
             for (i, (_, _, label)) in QUESTS.iter().enumerate() {
                 let goal = m.target(i);
                 let s = format!("{:<30}{:>7}/{}", label.replace("{}", &goal.to_string()), m.counts[i], goal);
                 self.fitted(out, lib, &format!("{s:<44}"), vec3(0.0, h * 0.34 - i as f32 * row, z), row * 0.72, w * 1.8, white, 0.45);
+            }
+            for (i, name) in DISCOVERIES.iter().enumerate() {
+                let state = if m.found(i) { "DONE".into() } else { format!("+{DISCOVERY_REWARD} AMBER") };
+                let col = if m.found(i) { dim } else { [0.95, 0.25, 0.75] };
+                let y = h * 0.34 - (i + QUESTS.len()) as f32 * row;
+                self.fitted(out, lib, &format!("{name:<32}{state:>12}"), vec3(0.0, y, z), row * 0.72, w * 1.8, col, 0.5);
             }
             button(out, lib, "BUY PREMIUM: $99.99");
         }
@@ -1588,6 +1676,11 @@ impl Sim {
             ],
         }
     }
+}
+
+/// Longer messages stay up longer.
+fn toast_time(s: &str) -> f32 {
+    1.6 + 0.05 * s.len() as f32
 }
 
 impl Drop for Sim {
