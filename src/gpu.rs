@@ -1,0 +1,408 @@
+//! Where the electricity goes.
+use crate::mesh::{Library, Vertex};
+use bytemuck::{Pod, Zeroable};
+use glam::Mat4;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct Instance {
+    pub pos: [f32; 3],
+    pub mat: f32,
+    pub rot: [f32; 4],
+    pub scale: [f32; 3],
+    pub seed: f32,
+    pub color: [f32; 3],
+    pub glow: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct Globals {
+    pub vp: Mat4,
+    pub inv: Mat4,
+    pub cam: [f32; 4],
+    pub res: [f32; 4],
+    pub q: [f32; 4],
+    pub hole: [f32; 4],
+    pub shocks: [[f32; 4]; 4],
+    pub misc: [f32; 4],
+}
+
+pub struct Quality {
+    pub name: &'static str,
+    /// Supersampling factor per axis.
+    pub ss: f32,
+    pub passes: u32,
+    pub spp: u32,
+    pub steps: u32,
+    pub bounces: u32,
+    pub octaves: u32,
+}
+
+pub const QUALITY: [Quality; 5] = [
+    Quality { name: "POTATO", ss: 1.25, passes: 1, spp: 0, steps: 0, bounces: 0, octaves: 3 },
+    Quality { name: "GAMER", ss: 1.0, passes: 1, spp: 2, steps: 16, bounces: 1, octaves: 4 },
+    Quality { name: "RTX ON", ss: 1.5, passes: 2, spp: 4, steps: 32, bounces: 3, octaves: 6 },
+    Quality { name: "RTX ONNER", ss: 2.0, passes: 8, spp: 4, steps: 48, bounces: 4, octaves: 8 },
+    Quality { name: "5090", ss: 2.0, passes: 32, spp: 4, steps: 64, bounces: 6, octaves: 10 },
+];
+
+const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const SLOT: u64 = 512;
+const MAX_PASSES: u64 = 32;
+
+struct Targets {
+    key: (u32, u32, usize),
+    size: (u32, u32),
+    col: wgpu::TextureView,
+    nrm: wgpu::TextureView,
+    dep: wgpu::TextureView,
+    hdr: wgpu::TextureView,
+    b1: wgpu::TextureView,
+    b2: wgpu::TextureView,
+    bg_light: wgpu::BindGroup,
+    bg_bright: wgpu::BindGroup,
+    bg_h: wgpu::BindGroup,
+    bg_v: wgpu::BindGroup,
+    bg_post: wgpu::BindGroup,
+}
+
+pub struct Gpu {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub info: wgpu::AdapterInfo,
+    bg0: wgpu::BindGroup,
+    ubuf: wgpu::Buffer,
+    vbuf: wgpu::Buffer,
+    ibuf: wgpu::Buffer,
+    inst: wgpu::Buffer,
+    uploaded: usize,
+    mesh_p: wgpu::RenderPipeline,
+    light_p: wgpu::RenderPipeline,
+    bright_p: wgpu::RenderPipeline,
+    h_p: wgpu::RenderPipeline,
+    v_p: wgpu::RenderPipeline,
+    post_p: wgpu::RenderPipeline,
+    l_light: wgpu::BindGroupLayout,
+    l_tex: wgpu::BindGroupLayout,
+    samp: wgpu::Sampler,
+    targets: Option<Targets>,
+}
+
+fn buffer(d: &wgpu::Device, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    d.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: size.max(256),
+        usage: usage | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+impl Gpu {
+    pub fn new(adapter: &wgpu::Adapter, out: wgpu::TextureFormat) -> Result<Self, String> {
+        let (device, queue) = pollster::block_on(adapter.request_device(
+            &wgpu::DeviceDescriptor {
+                label: None,
+                required_features: wgpu::Features::empty(),
+                required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
+                memory_hints: Default::default(),
+            },
+            None,
+        ))
+        .map_err(|e| e.to_string())?;
+        let sh = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
+
+        let tex = |b: u32, depth: bool, filterable: bool| wgpu::BindGroupLayoutEntry {
+            binding: b,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: if depth {
+                    wgpu::TextureSampleType::Depth
+                } else {
+                    wgpu::TextureSampleType::Float { filterable }
+                },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let layout = |entries: &[wgpu::BindGroupLayoutEntry]| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries })
+        };
+        let l0 = layout(&[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: None,
+            },
+            count: None,
+        }]);
+        let l_light = layout(&[tex(0, false, false), tex(1, false, false), tex(2, true, false)]);
+        let l_tex = layout(&[
+            tex(3, false, true),
+            tex(4, false, true),
+            wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ]);
+
+        let pipe = |vs: &str, fs: &str, groups: &[&wgpu::BindGroupLayout], vb: &[wgpu::VertexBufferLayout], fmts: &[wgpu::TextureFormat], depth: bool, add: bool| {
+            let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: None,
+                bind_group_layouts: groups,
+                push_constant_ranges: &[],
+            });
+            let one = wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            };
+            let targets: Vec<_> = fmts
+                .iter()
+                .map(|f| {
+                    Some(wgpu::ColorTargetState {
+                        format: *f,
+                        blend: add.then_some(wgpu::BlendState { color: one, alpha: one }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })
+                })
+                .collect();
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(fs),
+                layout: Some(&pl),
+                vertex: wgpu::VertexState {
+                    module: &sh,
+                    entry_point: Some(vs),
+                    compilation_options: Default::default(),
+                    buffers: vb,
+                },
+                primitive: Default::default(),
+                depth_stencil: depth.then(|| wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: true,
+                    depth_compare: wgpu::CompareFunction::Less,
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &sh,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &targets,
+                }),
+                multiview: None,
+                cache: None,
+            })
+        };
+        let vb = [
+            wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+            },
+            wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Instance>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4],
+            },
+        ];
+        let mesh_p = pipe("vs_mesh", "fs_mesh", &[&l0], &vb, &[HDR, HDR], true, false);
+        let light_p = pipe("vs_full", "fs_light", &[&l0, &l_light], &[], &[HDR], false, true);
+        let bright_p = pipe("vs_full", "fs_bright", &[&l0, &l_tex], &[], &[HDR], false, false);
+        let h_p = pipe("vs_full", "fs_blurh", &[&l0, &l_tex], &[], &[HDR], false, false);
+        let v_p = pipe("vs_full", "fs_blurv", &[&l0, &l_tex], &[], &[HDR], false, false);
+        let post_p = pipe("vs_full", "fs_post", &[&l0, &l_tex], &[], &[out], false, false);
+
+        let ubuf = buffer(&device, SLOT * MAX_PASSES, wgpu::BufferUsages::UNIFORM);
+        let bg0 = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &l0,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &ubuf,
+                    offset: 0,
+                    size: std::num::NonZeroU64::new(std::mem::size_of::<Globals>() as u64),
+                }),
+            }],
+        });
+        let samp = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        Ok(Gpu {
+            vbuf: buffer(&device, 0, wgpu::BufferUsages::VERTEX),
+            ibuf: buffer(&device, 0, wgpu::BufferUsages::INDEX),
+            inst: buffer(&device, 0, wgpu::BufferUsages::VERTEX),
+            info: adapter.get_info(),
+            uploaded: 0,
+            targets: None,
+            device, queue, bg0, ubuf, mesh_p, light_p, bright_p, h_p, v_p, post_p, l_light, l_tex, samp,
+        })
+    }
+
+    fn make_targets(&self, w: u32, h: u32, qi: usize) -> Targets {
+        let max = self.device.limits().max_texture_dimension_2d;
+        let ss = QUALITY[qi].ss;
+        let size = (((w as f32 * ss) as u32).clamp(1, max), ((h as f32 * ss) as u32).clamp(1, max));
+        let tex = |w: u32, h: u32, format| {
+            self.device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        let (col, nrm) = (tex(size.0, size.1, HDR), tex(size.0, size.1, HDR));
+        let dep = tex(size.0, size.1, DEPTH);
+        let hdr = tex(size.0, size.1, HDR);
+        let (b1, b2) = (tex(w / 4, h / 4, HDR), tex(w / 4, h / 4, HDR));
+        let view = |b, v| wgpu::BindGroupEntry { binding: b, resource: wgpu::BindingResource::TextureView(v) };
+        let pair = |a, b| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &self.l_tex,
+                entries: &[
+                    view(3, a),
+                    view(4, b),
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&self.samp) },
+                ],
+            })
+        };
+        Targets {
+            key: (w, h, qi),
+            size,
+            bg_light: self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &self.l_light,
+                entries: &[view(0, &col), view(1, &nrm), view(2, &dep)],
+            }),
+            bg_bright: pair(&hdr, &hdr),
+            bg_h: pair(&b1, &b1),
+            bg_v: pair(&b2, &b2),
+            bg_post: pair(&hdr, &b1),
+            col, nrm, dep, hdr, b1, b2,
+        }
+    }
+
+    /// `groups` is indexed by mesh id.
+    pub fn render(&mut self, out: &wgpu::TextureView, w: u32, h: u32, qi: usize, lib: &Library, groups: &[Vec<Instance>], mut g: Globals) {
+        if self.targets.as_ref().map(|t| t.key) != Some((w, h, qi)) {
+            self.targets = None; // free before allocating: 5090 mode is hungry
+            self.targets = Some(self.make_targets(w, h, qi));
+        }
+        if lib.verts.len() != self.uploaded {
+            self.uploaded = lib.verts.len();
+            self.vbuf = buffer(&self.device, (lib.verts.len() * 24) as u64, wgpu::BufferUsages::VERTEX);
+            self.ibuf = buffer(&self.device, (lib.indices.len() * 4) as u64, wgpu::BufferUsages::INDEX);
+            self.queue.write_buffer(&self.vbuf, 0, bytemuck::cast_slice(&lib.verts));
+            self.queue.write_buffer(&self.ibuf, 0, bytemuck::cast_slice(&lib.indices));
+        }
+        let all: Vec<Instance> = groups.iter().flatten().copied().collect();
+        let need = (all.len() * std::mem::size_of::<Instance>()) as u64;
+        if need > self.inst.size() {
+            self.inst = buffer(&self.device, need * 3 / 2, wgpu::BufferUsages::VERTEX);
+        }
+        self.queue.write_buffer(&self.inst, 0, bytemuck::cast_slice(&all));
+
+        let t = self.targets.as_ref().unwrap();
+        let q = &QUALITY[qi];
+        let base = g.cam[3] * 60.0 % 10000.0;
+        for p in 0..q.passes {
+            g.res = [t.size.0 as f32, t.size.1 as f32, q.spp as f32, 1.0 / q.passes as f32];
+            g.q = [q.steps as f32, q.bounces as f32, q.octaves as f32, (base as u32 * 37 + p) as f32];
+            self.queue.write_buffer(&self.ubuf, p as u64 * SLOT, bytemuck::bytes_of(&g));
+        }
+
+        let att = |view, load| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+            })
+        };
+        let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        {
+            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[att(&t.col, clear), att(&t.nrm, clear)],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &t.dep,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            rp.set_pipeline(&self.mesh_p);
+            rp.set_bind_group(0, &self.bg0, &[0]);
+            rp.set_vertex_buffer(0, self.vbuf.slice(..));
+            rp.set_vertex_buffer(1, self.inst.slice(..));
+            rp.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+            let mut first = 0u32;
+            for (id, v) in groups.iter().enumerate() {
+                let n = v.len() as u32;
+                if n > 0 {
+                    let m = lib.meshes[id];
+                    rp.draw_indexed(m.first..m.first + m.count, 0, first..first + n);
+                    first += n;
+                }
+            }
+        }
+        // Each path tracing pass goes out in strips as separate submissions, so a GPU that
+        // is nowhere near a 5090 gets slow instead of getting reset by the Windows watchdog.
+        let strips = if q.passes > 2 { 4 } else { 1 };
+        for p in 0..q.passes {
+            for s in 0..strips {
+                {
+                    let load = if p == 0 && s == 0 { clear } else { wgpu::LoadOp::Load };
+                    let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        color_attachments: &[att(&t.hdr, load)],
+                        ..Default::default()
+                    });
+                    let (y0, y1) = (t.size.1 * s / strips, t.size.1 * (s + 1) / strips);
+                    if y1 > y0 {
+                        rp.set_scissor_rect(0, y0, t.size.0, y1 - y0);
+                        rp.set_pipeline(&self.light_p);
+                        rp.set_bind_group(0, &self.bg0, &[p * SLOT as u32]);
+                        rp.set_bind_group(1, &t.bg_light, &[]);
+                        rp.draw(0..3, 0..1);
+                    }
+                }
+                if strips > 1 {
+                    let done = std::mem::replace(&mut enc, self.device.create_command_encoder(&Default::default()));
+                    self.queue.submit([done.finish()]);
+                }
+            }
+        }
+        for (view, pipe, bg) in [
+            (&t.b1, &self.bright_p, &t.bg_bright),
+            (&t.b2, &self.h_p, &t.bg_h),
+            (&t.b1, &self.v_p, &t.bg_v),
+            (out, &self.post_p, &t.bg_post),
+        ] {
+            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[att(view, clear)],
+                ..Default::default()
+            });
+            rp.set_pipeline(pipe);
+            rp.set_bind_group(0, &self.bg0, &[0]);
+            rp.set_bind_group(1, bg, &[]);
+            rp.draw(0..3, 0..1);
+        }
+        self.queue.submit([enc.finish()]);
+    }
+}
