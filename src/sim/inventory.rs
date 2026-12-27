@@ -244,6 +244,23 @@ mod tests {
     }
 
     #[test]
+    fn duplicates_do_not_change_outfits() {
+        let audio = Audio::silent();
+        let mut s = Sim::new(0.47, Meta::load(None));
+        let find = |n: &str| ITEMS.iter().position(|i| i.name == n).unwrap();
+        let (beige, gold) = (find("BEIGE REX"), find("SOLID GOLD REX"));
+        let (cheese, lava) = (find("CHEESE LETTERS"), find("LAVA LETTERS"));
+        for i in [beige, cheese, gold, lava] {
+            s.meta.owned.insert(i);
+            s.hatch(i, None, &audio);
+        }
+        assert_eq!((s.meta.rex, s.material), (Some(gold), 6), "new things go straight on");
+        s.hatch(beige, Some(20), &audio);
+        s.hatch(cheese, Some(40), &audio);
+        assert_eq!((s.meta.rex, s.meta.material, s.material), (Some(gold), 6, 6));
+    }
+
+    #[test]
     fn names_fit_the_shelf() {
         for p in SLOTS.iter().flat_map(|s| s.pieces()) {
             assert!((1..=29).contains(&name(p).len()), "{p:?}");

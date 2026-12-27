@@ -60,7 +60,7 @@ All of it is decoration: effects react to what is on screen and never change wha
   BUY PREMIUM button plays a trombone.
 - **Discovery quests** in the Extinction Pass pay 60 Amber each for trying features.
 - **Fossil Pulls:** 70% common, 22% rare, 7% epic, 1% legendary. The 90th pull without a legendary
-  is always Comic Sans. Duplicates pay a partial refund.
+  is always Comic Sans. Duplicates pay a partial refund and leave your outfit alone.
 - **The inventory** (Ctrl+Shift+I) has every dinosaur, letter material, meteor, font, sky and sound on one set
   of shelves. Pick what to wear, or look at the silhouettes of what you cannot have yet. Works in calm mode.
 - **Weekly leagues** (Ctrl+Shift+L) rank the week's XP against nine rivals, one of whom is a rock. The top three

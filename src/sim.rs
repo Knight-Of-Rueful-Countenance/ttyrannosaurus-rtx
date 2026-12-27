@@ -646,8 +646,11 @@ impl Sim {
     fn hatch(&mut self, item: usize, refund: Option<u64>, audio: &Audio) {
         let it = &ITEMS[item];
         let col = RARITY_COLORS[it.rarity];
-        self.meta.equip(item);
-        self.material = self.meta.material;
+        // Try on new things, but a duplicate is no reason to change outfit.
+        if refund.is_none() {
+            self.meta.equip(item);
+            self.material = self.meta.material;
+        }
         let p = vec3(0.0, 0.0, 5.0);
         self.sparks(p, 120 + 160 * it.rarity, 9.0 + 5.0 * it.rarity as f32, col);
         self.shock(p, 0.8 + 0.5 * it.rarity as f32);
