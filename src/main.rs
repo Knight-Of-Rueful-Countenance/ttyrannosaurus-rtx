@@ -1,5 +1,6 @@
 //! TTYrannosaurus RTX: a terminal emulator where every character is a 3D object.
 mod audio;
+mod console;
 mod gpu;
 mod headless;
 mod mesh;
@@ -684,6 +685,15 @@ fn run() -> Result<(), String> {
     if opts.sixel {
         return sixel::run(opts);
     }
+    let silent = console::leave();
+    let result = window(opts);
+    if let (true, Err(e)) = (silent, &result) {
+        console::complain(e);
+    }
+    result
+}
+
+fn window(opts: Opts) -> Result<(), String> {
     let el = EventLoop::new().map_err(|e| e.to_string())?;
     el.set_control_flow(ControlFlow::Poll);
     let mut app = App {
