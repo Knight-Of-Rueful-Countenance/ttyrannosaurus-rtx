@@ -212,6 +212,7 @@ impl Core {
                     sim.meta.discover(6);
                 }
             }
+            Action::StarterPack => sim.toggle(Panel::Pack),
             Action::Ad => {
                 sim.show_ad();
                 if !calm {

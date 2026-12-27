@@ -70,6 +70,10 @@ All of it is decoration: effects react to what is on screen and never change wha
 - **The cookie** (bottom right) pays 0.2 Amber a click, more with upgrades. Bakers only work while
   the terminal is open. Golden cookies appear for 13 seconds every few minutes.
 - **Streaks:** miss a day and the dinosaur dies. Revive him, or grieve for 25 commands.
+- **The starter pack** is 99% off, at every launch. It was never 80,000 Amber. It costs 800 and contains 500 Amber,
+  an egg and some gravel. Typing closes it.
+- **Limited-time events** give bonus XP for one command, which changes daily. They always end in under five
+  minutes and never end.
 - **Ads** are for games that do not exist, appear every 40 commands, and never appear over
   full-screen apps. Typing still reaches the shell while one is open.
 - Calm mode hides all of it.

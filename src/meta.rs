@@ -9,6 +9,10 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 pub const PULL_COST: u64 = 160;
 pub const REVIVE_COST: u64 = 50;
 pub const AD_REWARD: u64 = 30;
+/// The starter pack: 800 Amber for 500 Amber and an egg.
+pub const PACK_COST: u64 = 800;
+pub const PACK_AMBER: u64 = 500;
+pub const COMMAND_XP: u64 = 10;
 pub const PITY: u32 = 90;
 pub const TIERS: u64 = 65_000_000;
 const XP_PER_TIER: u64 = 100;
@@ -262,6 +266,8 @@ pub struct Meta {
     pub week_xp: u64,
     pub league: usize,
     pub reports: u32,
+    /// Starter packs bought. Most people would need one.
+    pub packs: u32,
     keys: u32,
     pub toasts: VecDeque<String>,
     pub cues: Vec<Sfx>,
@@ -351,6 +357,7 @@ impl Meta {
                 "week_xp" => self.week_xp = n.unwrap_or(0),
                 "league" => self.league = (small.unwrap_or(0) as usize).min(league::LEAGUES.len() - 1),
                 "reports" => self.reports = small.unwrap_or(0).min(league::MAX_REPORTS),
+                "packs" => self.packs = small.unwrap_or(0),
                 "material" => self.material = small.unwrap_or(0) as usize,
                 _ => {
                     let q = k.split_once('.').and_then(|(a, i)| Some((a, i.parse::<usize>().ok().filter(|i| *i < 7)?)));
@@ -403,7 +410,7 @@ impl Meta {
             s += &format!("count.{i}={}\nlevel.{i}={}\nup.{i}={}\n", self.counts[i], self.levels[i], self.ups[i]);
         }
         s += &format!("week={}\nweek_xp={}\nleague={}\nreports={}\n", self.week, self.week_xp, self.league, self.reports);
-        s += &format!("clicks={}\ntutorial={}\nhints={}\nfound={}\n", self.clicks, self.tutorial, self.hints, self.found);
+        s += &format!("packs={}\nclicks={}\ntutorial={}\nhints={}\nfound={}\n", self.packs, self.clicks, self.tutorial, self.hints, self.found);
         s
     }
 
@@ -482,6 +489,17 @@ impl Meta {
         Sale::TooPoor(((cost - self.amber) as f64 / daily).ceil() as u64)
     }
 
+    /// Pays out the Amber plus the price of the egg, which the caller should then pull.
+    pub fn buy_pack(&mut self) -> Sale {
+        if self.amber < PACK_COST {
+            return self.too_poor(PACK_COST);
+        }
+        self.amber = self.amber - PACK_COST + PACK_AMBER + PULL_COST;
+        self.packs += 1;
+        self.save();
+        Sale::Bought
+    }
+
     pub fn has_bought(&self, i: usize) -> bool {
         self.bought.contains(&i)
     }
@@ -527,9 +545,13 @@ impl Meta {
         ((self.rng >> 32) % n as u64) as u32
     }
 
+    pub fn day(&self) -> i64 {
+        now().0 + self.day_offset
+    }
+
     /// Call often; only does anything when the date changes.
     pub fn check_day(&mut self) {
-        let day = now().0 + self.day_offset;
+        let day = self.day();
         self.check_week(league::week_of(day));
         if day <= self.last_day {
             return;
@@ -655,7 +677,7 @@ impl Meta {
     /// Returns true when it is time for a word from our sponsors.
     pub fn command(&mut self) -> bool {
         self.amber += 5;
-        self.gain(10);
+        self.gain(COMMAND_XP);
         self.bump(Stat::Commands);
         if self.lost.is_some() {
             self.grief += 1;

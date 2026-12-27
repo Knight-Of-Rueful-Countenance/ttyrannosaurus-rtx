@@ -2,6 +2,7 @@
 mod guide;
 mod inventory;
 mod leaderboard;
+mod offers;
 pub use guide::{Action, Hint, ACTIONS};
 
 use crate::audio::{Audio, Sfx};
@@ -116,6 +117,7 @@ const AD_LEN: f32 = 15.0;
 /// After this many dodges the close button is too tired to run.
 const AD_STAMINA: u32 = 5;
 const PANEL_Z: f32 = 4.0;
+const COMBO_SHOWS: u32 = 5;
 // (title, tagline). None of these exist. Please do not make them.
 const ADS: [(&str, &str); 5] = [
     ("MERGE CONFLICT SAGA", "ONLY 1% CAN REACH THE MAIN BRANCH"),
@@ -133,6 +135,7 @@ pub enum Panel {
     Shop,
     Inventory,
     Leaderboard,
+    Pack,
 }
 
 pub struct Sim {
@@ -152,6 +155,7 @@ pub struct Sim {
     inv_sel: usize,
     /// (week, best place seen), so each overtake is announced once.
     best_place: (i64, usize),
+    offers: offers::Offers,
     menu_sel: usize,
     pub muted: bool,
     /// A full-screen app is running.
@@ -241,6 +245,7 @@ impl Sim {
             calm: false,
             in_tab: false,
             material: meta.material,
+            offers: offers::Offers::new(&meta),
             meta,
             popups: VecDeque::new(),
             toast: None,
@@ -558,6 +563,8 @@ impl Sim {
             }
         } else if self.is_open(Panel::Inventory) {
             self.click_inventory(audio);
+        } else if self.is_open(Panel::Pack) {
+            self.click_pack(button, audio);
         } else if self.is_open(Panel::Leaderboard) && button {
             self.report(audio);
         } else if self.is_open(Panel::Pass) && button {
@@ -569,6 +576,7 @@ impl Sim {
     fn step_meta(&mut self, dt: f32, audio: &Audio) {
         self.meta.bake(dt);
         self.step_guide(dt);
+        self.step_offers(dt);
         self.cookie_hit = (self.cookie_hit - dt * 6.0).max(0.0);
         self.golden -= dt;
         if self.golden < -13.0 {
@@ -999,6 +1007,7 @@ impl Sim {
             if !std::mem::take(&mut self.erred) {
                 self.err_run = 0;
             }
+            self.event_command(&cmd);
             // Nobody gets an ad in the middle of a lesson.
             if self.meta.command() && self.meta.tutorial == DONE {
                 self.show_ad();
@@ -1456,11 +1465,10 @@ impl Sim {
         let y = -(self.rows as f32) / 2.0 - 0.75;
         let half = self.cols as f32 * self.cw / 2.0;
         let hud = self.hud.clone();
-        let n = hud.chars().count().max(1) as f32 * self.cw;
-        let size = 0.62f32.min((half * 2.0 - self.bar_width() - 0.6).max(1.0) / n);
-        let w = n * size;
+        let w = self.hud_width();
+        let size = w / (hud.chars().count().max(1) as f32 * self.cw);
         self.text(&mut out, lib, &hud, vec3(-half + w / 2.0, y, 0.0), size, Quat::IDENTITY, [0.9, 0.15, 0.75], 0.7, 4.0);
-        if self.combo >= 5 && !self.calm {
+        if self.combo >= COMBO_SHOWS && !self.calm {
             let s = format!("COMBO x{}", self.combo);
             let size = (0.8 + self.combo as f32 * 0.012).min(1.6) * (1.0 + self.rex_hop * 0.25);
             let w = s.len() as f32 * self.cw * size;
@@ -1471,6 +1479,7 @@ impl Sim {
         if !self.calm {
             self.cookie(&mut out, lib);
         }
+        self.draw_event(&mut out, lib);
         self.draw_bar(&mut out, lib);
         self.draw_lesson(&mut out, lib);
         self.overlays(&mut out, lib);
@@ -1480,7 +1489,9 @@ impl Sim {
             let k = (p.t / 0.22).min(1.0);
             let over = 1.0 + 0.35 * (-7.0 * p.t).exp() * (p.t * 22.0).cos();
             let gone = ((p.t - 1.4) / 0.3).clamp(0.0, 1.0);
-            let rot = Quat::from_rotation_x((1.0 - k) * 3.0 + gone * 2.0) * Quat::from_rotation_y((self.time * 2.2).sin() * 0.28);
+            // A full swing would put one end through an open panel.
+            let swing = if self.panel_open() { 0.07 } else { 0.28 };
+            let rot = Quat::from_rotation_x((1.0 - k) * 3.0 + gone * 2.0) * Quat::from_rotation_y((self.time * 2.2).sin() * swing);
             self.text(&mut out, lib, &p.text.clone(), vec3(0.0, gone * 6.0, 6.0), fit * 0.8 * k * over * (1.0 - gone), rot, p.color, 0.5, 0.0);
         }
         out.resize(lib.meshes.len(), vec![]);
@@ -1523,6 +1534,12 @@ impl Sim {
             let k = 1.0 - age / 0.9;
             self.text(out, lib, t, *pos, 0.85 * k.sqrt(), Quat::IDENTITY, [1.0, 0.65, 0.15], 0.9, 4.0);
         }
+    }
+
+    /// Width of the status line at the bottom left, which shrinks to stay clear of the buttons.
+    fn hud_width(&self) -> f32 {
+        let n = self.hud.chars().count().max(1) as f32 * self.cw;
+        (n * 0.62).min((self.cols as f32 * self.cw - self.bar_width() - 0.6).max(1.0))
     }
 
     fn pulse(&self) -> f32 {
@@ -1597,6 +1614,7 @@ impl Sim {
             Some(Panel::Menu) => return self.draw_menu(out, lib),
             Some(Panel::Inventory) => return self.draw_inventory(out, lib),
             Some(Panel::Leaderboard) => return self.draw_board(out, lib),
+            Some(Panel::Pack) => return self.draw_pack(out, lib),
             _ => {}
         }
         if let Some(ad) = &self.ad {

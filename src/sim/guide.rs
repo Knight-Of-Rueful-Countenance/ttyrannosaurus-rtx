@@ -22,6 +22,7 @@ pub enum Action {
     MeteorSkin,
     Inventory,
     Leaderboard,
+    StarterPack,
     Revive,
     Meteor,
     BlackHole,
@@ -43,7 +44,7 @@ const fn entry(action: Action, key: char, name: &'static str, about: &'static st
 }
 
 /// Menu order: useful things first, then the rest.
-pub const ACTIONS: [Entry; 20] = [
+pub const ACTIONS: [Entry; 21] = [
     entry(Action::Copy, 'C', "COPY SCREEN", "THE WHOLE SCREEN. SELECTING TEXT IS FOR LESSER TERMINALS", true),
     entry(Action::Paste, 'V', "PASTE", "FROM THE CLIPBOARD, INTO THE SHELL", true),
     entry(Action::Calm, 'A', "CALM MODE", "HIDES ALL OF THIS. FOR MEETINGS", true),
@@ -58,6 +59,7 @@ pub const ACTIONS: [Entry; 20] = [
     entry(Action::Shop, 'H', "SHOP", "SKIES, SOUNDS AND COOKIE UPGRADES", false),
     entry(Action::Pass, 'P', "EXTINCTION PASS", "QUESTS, AND THINGS LEFT TO DISCOVER", false),
     entry(Action::Leaderboard, 'L', "LEADERBOARD", "THIS WEEK'S RIVALS. ONE OF THEM IS ALWAYS AHEAD", false),
+    entry(Action::StarterPack, 'Y', "STARTER PACK", "99% OFF. ENDS SOON. HAS ALWAYS BEEN ENDING SOON", false),
     entry(Action::Ad, 'W', "WATCH AN AD", "30 AMBER FOR 15 SECONDS OF YOUR LIFE", false),
     entry(Action::MeteorSkin, 'T', "METEOR SKIN", "SWITCH BETWEEN THE METEORS YOU OWN", false),
     entry(Action::Revive, 'R', "REVIVE DINOSAUR", "50 AMBER. ONLY IF YOU LET HIM DIE", false),
@@ -65,7 +67,7 @@ pub const ACTIONS: [Entry; 20] = [
     entry(Action::BlackHole, 'B', "BLACK HOLE", "THE TEXT COMES BACK", false),
     entry(Action::Earthquake, 'E', "EARTHQUAKE", "PERCUSSIVE MAINTENANCE", false),
 ];
-const PER_COLUMN: usize = 10;
+const PER_COLUMN: usize = 11;
 
 /// Right to left, most important first: narrow windows drop them from the end.
 const BAR: [Action; 8] = [
@@ -146,8 +148,11 @@ impl Sim {
 
     pub fn menu_move(&mut self, dx: isize, dy: isize) {
         let n = self.menu_entries().len() as isize;
-        let step = dy + dx * PER_COLUMN as isize;
-        self.menu_sel = (self.menu_sel as isize + step).rem_euclid(n) as usize;
+        let sel = (self.menu_sel as isize + dy).rem_euclid(n);
+        // Sideways keeps to the same row, or the last one if that column is shorter.
+        let per = PER_COLUMN as isize;
+        let column = (sel / per + dx).rem_euclid((n + per - 1) / per);
+        self.menu_sel = (column * per + sel % per).min(n - 1) as usize;
     }
 
     /// Close the menu and hand back whatever was selected.
@@ -412,9 +417,12 @@ mod tests {
         let mut s = Sim::new(0.47, Meta::load(None));
         s.toggle_menu();
         s.menu_move(0, -1);
-        assert_eq!(s.menu_sel, 19);
+        assert_eq!(s.menu_sel, 20);
         s.menu_move(1, 0);
         assert_eq!(s.menu_sel, 9);
+        s.menu_move(0, 1);
+        s.menu_move(1, 0);
+        assert_eq!(s.menu_sel, 20, "the second column is one shorter");
         s.calm = true;
         s.toggle_menu();
         s.toggle_menu();
