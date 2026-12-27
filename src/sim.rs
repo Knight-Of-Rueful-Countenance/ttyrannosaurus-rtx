@@ -1,5 +1,7 @@
 //! Physics for text. Written with a straight face.
 mod guide;
+mod inventory;
+mod leaderboard;
 pub use guide::{Action, Hint, ACTIONS};
 
 use crate::audio::{Audio, Sfx};
@@ -123,6 +125,16 @@ const ADS: [(&str, &str); 5] = [
     ("REGEX CRUSH", "DOCTORS HATE THIS ONE BACKREFERENCE"),
 ];
 
+/// Panels the user opens on purpose. One at a time.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Panel {
+    Menu,
+    Pass,
+    Shop,
+    Inventory,
+    Leaderboard,
+}
+
 pub struct Sim {
     pub rows: usize,
     pub cols: usize,
@@ -135,9 +147,11 @@ pub struct Sim {
     toast: Option<(String, f32)>,
     reveal: Option<Reveal>,
     ad: Option<Ad>,
-    pass_open: bool,
-    pub shop_open: bool,
-    pub menu_open: bool,
+    open: Option<Panel>,
+    inv_tab: usize,
+    inv_sel: usize,
+    /// (week, best place seen), so each overtake is announced once.
+    best_place: (i64, usize),
     menu_sel: usize,
     pub muted: bool,
     /// A full-screen app is running.
@@ -232,9 +246,10 @@ impl Sim {
             toast: None,
             reveal: None,
             ad: None,
-            pass_open: false,
-            shop_open: false,
-            menu_open: false,
+            open: None,
+            inv_tab: 0,
+            inv_sel: 0,
+            best_place: (0, 0),
             menu_sel: 0,
             muted: false,
             alt: false,
@@ -332,40 +347,40 @@ impl Sim {
         }
     }
 
-    pub fn toggle_pass(&mut self) {
-        if !self.calm {
-            let open = !self.pass_open;
-            self.close_panels();
-            self.pass_open = open;
+    /// Open a panel, or close it if it is the one already open.
+    pub fn toggle(&mut self, p: Panel) {
+        // Calm mode keeps the useful ones.
+        if self.calm && !matches!(p, Panel::Menu | Panel::Inventory) {
+            return;
+        }
+        let open = self.open != Some(p);
+        self.close_panels();
+        if open {
+            self.open = Some(p);
+            if p == Panel::Inventory {
+                self.show_shelf(self.inv_tab);
+            }
         }
     }
 
-    pub fn toggle_shop(&mut self) {
-        if !self.calm {
-            let open = !self.shop_open;
-            self.close_panels();
-            self.shop_open = open;
-        }
+    pub fn is_open(&self, p: Panel) -> bool {
+        self.open == Some(p)
+    }
+    pub fn opened(&self) -> Option<Panel> {
+        self.open
     }
 
     fn close_panels(&mut self) {
-        (self.ad, self.pass_open, self.shop_open, self.menu_open) = (None, false, false, false);
+        (self.ad, self.open) = (None, None);
     }
 
     fn panel_open(&self) -> bool {
-        self.ad.is_some() || self.pass_open || self.shop_open || self.menu_open
+        self.ad.is_some() || self.open.is_some()
     }
 
     /// Panels the user opened on purpose, which may therefore borrow a few keys.
     pub fn close_opened(&mut self) -> bool {
-        let open = self.pass_open || self.shop_open || self.menu_open;
-        if open {
-            self.close_panels();
-        }
-        open
-    }
-    pub fn pass_is_open(&self) -> bool {
-        self.pass_open
+        self.open.take().is_some()
     }
 
     pub fn shop_move(&mut self, d: isize) {
@@ -507,7 +522,7 @@ impl Sim {
         if let Some(a) = self.click_bar() {
             return Some(a);
         }
-        if self.menu_open {
+        if self.is_open(Panel::Menu) {
             return self.click_menu();
         }
         self.click_panels(audio);
@@ -528,7 +543,7 @@ impl Sim {
                 self.popup("THERE IS NO GAME", FIRE);
                 audio.play(Sfx::Trombone, 1.1);
             }
-        } else if self.shop_open {
+        } else if self.is_open(Panel::Shop) {
             let m = self.mouse_at(PANEL_Z);
             if (m.y - h * 0.57).abs() < h * 0.05 {
                 return self.shop_flip();
@@ -541,7 +556,11 @@ impl Sim {
                 self.shop_sel = i;
                 self.shop_buy(audio);
             }
-        } else if self.pass_open && button {
+        } else if self.is_open(Panel::Inventory) {
+            self.click_inventory(audio);
+        } else if self.is_open(Panel::Leaderboard) && button {
+            self.report(audio);
+        } else if self.is_open(Panel::Pass) && button {
             self.popup("NO. GO OUTSIDE.", FIRE);
             audio.play(Sfx::Trombone, 0.9);
         }
@@ -564,6 +583,7 @@ impl Sim {
         if self.day_t < 0.0 {
             self.day_t = 1.0;
             self.meta.check_day();
+            self.step_board();
             self.meta.autosave();
         }
         for c in std::mem::take(&mut self.meta.cues) {
@@ -634,6 +654,9 @@ impl Sim {
         self.kick(p, 6.0 + 4.0 * it.rarity as f32, 6.0 + 7.0 * it.rarity as f32);
         self.shake = 0.4 + 0.4 * it.rarity as f32;
         self.popup(it.name, col);
+        if self.meta.owned.len() >= 2 {
+            self.hint(Hint::Inventory);
+        }
         self.meta.toasts.push_front(match refund {
             Some(r) => format!("{} DUPLICATE: +{r} AMBER", RARITY[it.rarity]),
             None => format!("NEW {}! {} PULLS TO GUARANTEED LEGENDARY", RARITY[it.rarity], self.meta.pity_left()),
@@ -1408,13 +1431,7 @@ impl Sim {
             let run = (self.time * 30.0).sin() * (self.rex_vel.x.abs() * 0.02).min(0.25);
             let breathe = if self.calm { 0.0 } else { (self.time * 3.0).sin() * 0.03 };
             let s = 1.4 + roar * 0.9;
-            let (mut color, mut glow, mut k) = ([0.12, 1.0, 0.25], 0.35, [1.0; 3]);
-            if let Some(Kind::Rex { color: c, glow: g, scale, rainbow }) = self.meta.rex.map(|i| ITEMS[i].kind) {
-                (color, glow, k) = (c, g, scale);
-                if rainbow {
-                    color = [0.0, 2.1, 4.2].map(|p: f32| 0.5 + 0.5 * (self.time * 5.0 + p).cos());
-                }
-            }
+            let (mut color, mut glow, k) = self.rex_look(self.meta.rex.map(|i| ITEMS[i].kind));
             // Broken streak: he is not sleeping.
             let dead = self.meta.lost.is_some() && !self.calm;
             if dead {
@@ -1505,6 +1522,29 @@ impl Sim {
         }
     }
 
+    fn pulse(&self) -> f32 {
+        1.0 + 0.06 * (self.time * 7.0).sin()
+    }
+
+    /// The big green one at the bottom of a panel.
+    fn button(&self, out: &mut Vec<Vec<Instance>>, lib: &mut Library, s: &str) {
+        let (w, h) = self.panel_half();
+        let (y, pulse) = (-h + 1.4, self.pulse());
+        out[CUBE as usize].push(guide::tile(vec3(0.0, y, PANEL_Z), [11.0f32.min(w * 1.8) * pulse, 1.7 * pulse, 0.5], [0.05, 0.75, 0.2], 0.4));
+        self.fitted(out, lib, s, vec3(0.0, y, PANEL_Z + 0.5), 1.05 * pulse, 10.0f32.min(w * 1.7), [0.75, 0.85, 1.0], 0.8);
+    }
+
+    /// Colour, glow and proportions of a dinosaur skin, or of the original.
+    fn rex_look(&self, skin: Option<Kind>) -> ([f32; 3], f32, [f32; 3]) {
+        match skin {
+            Some(Kind::Rex { glow, scale, rainbow: true, .. }) => {
+                ([0.0, 2.1, 4.2].map(|p: f32| 0.5 + 0.5 * (self.time * 5.0 + p).cos()), glow, scale)
+            }
+            Some(Kind::Rex { color, glow, scale, .. }) => (color, glow, scale),
+            _ => ([0.12, 1.0, 0.25], 0.35, [1.0; 3]),
+        }
+    }
+
     fn overlays(&self, out: &mut Vec<Vec<Instance>>, lib: &mut Library) {
         let (w, h) = self.panel_half();
         let slab = |p: Vec3, s: [f32; 3], color: [f32; 3], glow: f32| Instance {
@@ -1518,7 +1558,7 @@ impl Sim {
         };
         let z = PANEL_Z;
         let (white, gold, dim) = ([0.75, 0.85, 1.0], [1.0, 0.6, 0.1], [0.35, 0.4, 0.55]);
-        let pulse = 1.0 + 0.06 * (self.time * 7.0).sin();
+        let pulse = self.pulse();
         if let Some((t, age)) = &self.toast {
             let slide = (1.0 - age * 6.0).max(0.0) + ((age - toast_time(t) + 0.3) * 4.0).max(0.0);
             // At the top: the bottom is where people are typing.
@@ -1550,14 +1590,12 @@ impl Sim {
         }
         out[CUBE as usize].push(slab(vec3(0.0, 0.0, z - 0.6), [w * 2.0 + 0.4, h * 2.0 + 0.4, 0.2], gold, 0.5));
         out[CUBE as usize].push(slab(vec3(0.0, 0.0, z - 0.45), [w * 2.0, h * 2.0, 0.2], [0.02, 0.012, 0.05], 0.4));
-        if self.menu_open {
-            return self.draw_menu(out, lib);
+        match self.open {
+            Some(Panel::Menu) => return self.draw_menu(out, lib),
+            Some(Panel::Inventory) => return self.draw_inventory(out, lib),
+            Some(Panel::Leaderboard) => return self.draw_board(out, lib),
+            _ => {}
         }
-        let button = |out: &mut Vec<Vec<Instance>>, lib: &mut Library, s: &str| {
-            let y = -h + 1.4;
-            out[CUBE as usize].push(slab(vec3(0.0, y, z), [11.0f32.min(w * 1.8) * pulse, 1.7 * pulse, 0.5], [0.05, 0.75, 0.2], 0.4));
-            self.fitted(out, lib, s, vec3(0.0, y, z + 0.5), 1.05 * pulse, 10.0f32.min(w * 1.7), white, 0.8);
-        };
         if let Some(ad) = &self.ad {
             let (title, tag) = ADS[ad.which];
             let hue = [0.0, 2.1, 4.2].map(|p: f32| 0.55 + 0.45 * (self.time * 4.0 + p).cos());
@@ -1572,13 +1610,13 @@ impl Sim {
                 });
                 self.fitted(out, lib, label, vec3(x * w, -h * 0.42, z), 0.8, w * 0.8, dim, 0.7);
             }
-            button(out, lib, "PLAY NOW");
+            self.button(out, lib, "PLAY NOW");
             let left = (AD_LEN - ad.t).ceil().max(0.0);
             self.fitted(out, lib, &format!("REWARD IN {left}s   NOT A REAL GAME"), vec3(-w * 0.45, h - 0.6, z), 0.6, w, dim, 0.7);
             let spin = ad.x.distance(ad.x_goal) * 2.0;
             out[CUBE as usize].push(slab(ad.x - Vec3::Z * 0.2, [1.5, 1.5, 0.2], [0.6, 0.03, 0.05], 0.4));
             self.text(out, lib, "X", ad.x + Vec3::Z * 0.1, 1.4, Quat::from_rotation_z(spin), white, 0.9, 4.0);
-        } else if self.shop_open {
+        } else if self.is_open(Panel::Shop) {
             let m = &self.meta;
             self.fitted(out, lib, "YE OLDE AMBER SHOPPE", vec3(0.0, h * 0.84, z + 0.2), 1.8, w * 1.6, gold, 0.6);
             self.fitted(out, lib, &format!("{} AMBER   {:.2}/S   {:.1}/CLICK", commas(m.amber), m.per_second(), m.per_click()), vec3(0.0, h * 0.70, z), 0.75, w * 1.6, white, 0.5);
@@ -1630,7 +1668,7 @@ impl Sim {
                 let y = h * 0.34 - (i + QUESTS.len()) as f32 * row;
                 self.fitted(out, lib, &format!("{name:<32}{state:>12}"), vec3(0.0, y, z), row * 0.72, w * 1.8, col, 0.5);
             }
-            button(out, lib, "BUY PREMIUM: $99.99");
+            self.button(out, lib, "BUY PREMIUM: $99.99");
         }
     }
 

@@ -1,6 +1,7 @@
 //! Player retention. There is no real money here and there never will be: Amber is earned by
 //! typing, and the only things ever saved are counters and unlocks, never commands.
 use crate::audio::Sfx;
+use crate::league;
 use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -89,6 +90,66 @@ pub const SHOP: [Good; 12] = [
     good("SOUND: BRAAAM PER KEY", 10_000_000, Ware::Clack(Some(Sfx::Braam))),
     good("SKY: THE ACTUAL SUN", 65_000_000, Ware::Sky(6)),
 ];
+
+/// The inventory's shelves.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Slot {
+    Rex,
+    Letters,
+    Meteor,
+    Font,
+    Sky,
+    Sound,
+}
+pub const SLOTS: [Slot; 6] = [Slot::Rex, Slot::Letters, Slot::Meteor, Slot::Font, Slot::Sky, Slot::Sound];
+
+/// Something that can be worn.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Piece {
+    /// What the slot looks like when nothing is equipped.
+    Classic(Slot),
+    /// One of the letter materials everybody has.
+    Letters(usize),
+    /// Index into ITEMS.
+    Item(usize),
+    /// Index into SHOP.
+    Good(usize),
+}
+/// Letter materials that come with the terminal.
+const FREE_LETTERS: usize = 5;
+
+impl Slot {
+    /// Everything that fits here, owned or not: free ones first, then by rarity or price.
+    pub fn pieces(self) -> Vec<Piece> {
+        let mut v = match self {
+            Slot::Letters => (0..FREE_LETTERS).map(Piece::Letters).collect(),
+            _ => vec![Piece::Classic(self)],
+        };
+        v.extend((0..ITEMS.len()).map(Piece::Item).filter(|p| p.slot() == self));
+        v.extend((0..SHOP.len()).map(Piece::Good).filter(|p| p.slot() == self));
+        v
+    }
+}
+
+impl Piece {
+    pub fn slot(self) -> Slot {
+        match self {
+            Piece::Classic(s) => s,
+            Piece::Letters(_) => Slot::Letters,
+            Piece::Item(i) => match ITEMS[i].kind {
+                Kind::Rex { .. } => Slot::Rex,
+                Kind::Finish(_) => Slot::Letters,
+                Kind::Meteor(_) => Slot::Meteor,
+                Kind::ComicSans => Slot::Font,
+            },
+            Piece::Good(i) => match SHOP[i].ware {
+                Ware::Sky(_) => Slot::Sky,
+                Ware::Clack(_) => Slot::Sound,
+            },
+        }
+    }
+}
+
 /// Cookie upgrades. Each one bought makes the next cost `grow` times more.
 pub struct Upgrade {
     pub name: &'static str,
@@ -146,12 +207,14 @@ pub const QUESTS: [(Stat, u64, &str); 7] = [
 ];
 
 /// One-off quests that exist to make people press things.
-pub const DISCOVERIES: [&str; 5] = [
+pub const DISCOVERIES: [&str; 7] = [
     "OPEN THE SHOP",
     "CHANGE YOUR LETTERS TO MEAT",
     "SUMMON A METEOR",
     "FIRE THE ORCHESTRA",
     "WATCH AN AD VOLUNTARILY",
+    "TRY ON SOMETHING YOU OWN",
+    "LOOK AT THE LEADERBOARD",
 ];
 pub const DISCOVERY_REWARD: u64 = 60;
 /// Value of `tutorial` once it is over.
@@ -194,6 +257,11 @@ pub struct Meta {
     crumbs: f64,
     pub counts: [u64; 7],
     pub levels: [u32; 7],
+    /// This week's leaderboard: which week, XP earned in it, and complaints about grep.
+    week: i64,
+    pub week_xp: u64,
+    pub league: usize,
+    pub reports: u32,
     keys: u32,
     pub toasts: VecDeque<String>,
     pub cues: Vec<Sfx>,
@@ -206,17 +274,19 @@ pub struct Meta {
     pub day_offset: i64,
 }
 
-/// Days since the epoch, by the wall clock on the user's wall.
+/// Days since the epoch, by the wall clock on the user's wall, and how much of today is gone.
 #[cfg(windows)]
-fn today() -> i64 {
+fn now() -> (i64, f64) {
     use windows_sys::Win32::{Foundation::SYSTEMTIME, System::SystemInformation::GetLocalTime};
     let mut t: SYSTEMTIME = unsafe { std::mem::zeroed() };
     unsafe { GetLocalTime(&mut t) };
-    civil(t.wYear as i64, t.wMonth as i64, t.wDay as i64)
+    let secs = t.wHour as f64 * 3600.0 + t.wMinute as f64 * 60.0 + t.wSecond as f64;
+    (civil(t.wYear as i64, t.wMonth as i64, t.wDay as i64), secs / 86400.0)
 }
 #[cfg(not(windows))]
-fn today() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64 / 86400)
+fn now() -> (i64, f64) {
+    let s = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    (s / 86400, (s % 86400) as f64 / 86400.0)
 }
 #[cfg_attr(not(windows), allow(dead_code))]
 fn civil(y: i64, m: i64, d: i64) -> i64 {
@@ -277,6 +347,10 @@ impl Meta {
                 "sky" => self.sky = ware(v),
                 "clack" => self.clack = ware(v),
                 "comic" => self.comic = v == "1",
+                "week" => self.week = v.parse().unwrap_or(0),
+                "week_xp" => self.week_xp = n.unwrap_or(0),
+                "league" => self.league = (small.unwrap_or(0) as usize).min(league::LEAGUES.len() - 1),
+                "reports" => self.reports = small.unwrap_or(0).min(league::MAX_REPORTS),
                 "material" => self.material = small.unwrap_or(0) as usize,
                 _ => {
                     let q = k.split_once('.').and_then(|(a, i)| Some((a, i.parse::<usize>().ok().filter(|i| *i < 7)?)));
@@ -328,6 +402,7 @@ impl Meta {
         for i in 0..7 {
             s += &format!("count.{i}={}\nlevel.{i}={}\nup.{i}={}\n", self.counts[i], self.levels[i], self.ups[i]);
         }
+        s += &format!("week={}\nweek_xp={}\nleague={}\nreports={}\n", self.week, self.week_xp, self.league, self.reports);
         s += &format!("clicks={}\ntutorial={}\nhints={}\nfound={}\n", self.clicks, self.tutorial, self.hints, self.found);
         s
     }
@@ -442,7 +517,7 @@ impl Meta {
         self.owned.iter().any(|i| ITEMS[*i].kind == k)
     }
     pub fn has_material(&self, m: usize) -> bool {
-        m < 5 || self.has(Kind::Finish(m))
+        m < FREE_LETTERS || self.has(Kind::Finish(m))
     }
 
     fn roll(&mut self, n: u32) -> u32 {
@@ -454,7 +529,8 @@ impl Meta {
 
     /// Call often; only does anything when the date changes.
     pub fn check_day(&mut self) {
-        let day = today() + self.day_offset;
+        let day = now().0 + self.day_offset;
+        self.check_week(league::week_of(day));
         if day <= self.last_day {
             return;
         }
@@ -479,6 +555,47 @@ impl Meta {
         }
     }
 
+    /// Close the books on a finished week.
+    fn check_week(&mut self, week: i64) {
+        if week <= self.week {
+            return;
+        }
+        if self.week != 0 {
+            let place = league::place(&league::board(self.week, self.league, 1.0, self.week_xp, self.reports));
+            let (prize, next) = league::settle(self.league, place);
+            self.amber += prize;
+            self.toasts.push_back(match place {
+                league::PLACES => "WEEK OVER. YOU WERE BEATEN BY A ROCK.".into(),
+                _ => format!("WEEK OVER. {} PLACE: +{prize} AMBER", league::ordinal(place)),
+            });
+            if next > self.league {
+                self.toasts.push_back(format!("PROMOTED TO THE {} LEAGUE. SO WAS {}.", league::LEAGUES[next], league::NEMESIS));
+            } else if next < self.league {
+                self.toasts.push_back(format!("DOWN TO THE {} LEAGUE", league::LEAGUES[next]));
+            }
+            self.league = next;
+        }
+        (self.week, self.week_xp, self.reports) = (week, 0, 0);
+        self.dirty = true;
+    }
+
+    /// Which week is being played, and how much of it is gone.
+    pub fn week(&self) -> (i64, f64) {
+        let (day, part) = now();
+        let since = (day + self.day_offset + 3 - self.week * 7) as f64 + part;
+        (self.week, (since / 7.0).clamp(0.0, 1.0))
+    }
+    pub fn board(&self) -> Vec<league::Row> {
+        let (week, t) = self.week();
+        league::board(week, self.league, t, self.week_xp, self.reports)
+    }
+
+    /// Thank you for keeping our community safe.
+    pub fn report(&mut self) {
+        self.reports = (self.reports + 1).min(league::MAX_REPORTS);
+        self.dirty = true;
+    }
+
     pub fn revive(&mut self) {
         let Some(old) = self.lost else { return self.toasts.push_back("HE IS FINE. FOR NOW.".into()) };
         if self.amber < REVIVE_COST {
@@ -501,6 +618,7 @@ impl Meta {
     pub fn gain(&mut self, xp: u64) {
         let before = self.tier();
         self.xp += xp;
+        self.week_xp += xp;
         self.dirty = true;
         let up = self.tier() - before;
         if up > 0 {
@@ -632,6 +750,56 @@ impl Meta {
             Kind::ComicSans => self.comic = true,
         }
         self.dirty = true;
+    }
+
+    pub fn has_piece(&self, p: Piece) -> bool {
+        match p {
+            Piece::Classic(_) | Piece::Letters(_) => true,
+            Piece::Item(i) => self.owned.contains(&i),
+            Piece::Good(i) => self.bought.contains(&i),
+        }
+    }
+
+    pub fn wearing(&self, p: Piece) -> bool {
+        match p {
+            Piece::Classic(Slot::Rex) => self.rex.is_none(),
+            Piece::Classic(Slot::Meteor) => self.meteor.is_none(),
+            Piece::Classic(Slot::Font) => !self.comic,
+            Piece::Classic(Slot::Sky) => self.sky.is_none(),
+            Piece::Classic(Slot::Sound) => self.clack.is_none(),
+            Piece::Classic(Slot::Letters) => false, // always one or another
+            Piece::Letters(m) => self.material == m,
+            Piece::Item(i) => match ITEMS[i].kind {
+                Kind::Rex { .. } => self.rex == Some(i),
+                Kind::Meteor(_) => self.meteor == Some(i),
+                Kind::Finish(m) => self.material == m,
+                Kind::ComicSans => self.comic,
+            },
+            Piece::Good(i) => self.using(i),
+        }
+    }
+
+    /// Put it on, if it is yours to put on.
+    pub fn wear(&mut self, p: Piece) -> bool {
+        if !self.has_piece(p) {
+            return false;
+        }
+        match p {
+            Piece::Classic(Slot::Rex) => self.rex = None,
+            Piece::Classic(Slot::Meteor) => self.meteor = None,
+            Piece::Classic(Slot::Font) => self.comic = false,
+            Piece::Classic(Slot::Sky) => self.sky = None,
+            Piece::Classic(Slot::Sound) => self.clack = None,
+            Piece::Classic(Slot::Letters) => self.material = 0,
+            Piece::Letters(m) => self.material = m,
+            Piece::Item(i) => self.equip(i),
+            Piece::Good(i) => match SHOP[i].ware {
+                Ware::Sky(_) => self.sky = Some(i),
+                Ware::Clack(_) => self.clack = Some(i),
+            },
+        }
+        self.dirty = true;
+        true
     }
 
     fn cycle(&self, now: Option<usize>, want: fn(&Kind) -> bool) -> Option<usize> {
@@ -834,6 +1002,63 @@ mod tests {
         g.parse("amber=lots\nlevel.99=4\nlevel.0=4000000\nrex=COMIC SANS\ncomic=1\nmaterial=7\n???\n=\n");
         assert_eq!((g.amber, g.rex, g.comic, g.material), (7, None, false, 0));
         g.target(0); // must not overflow the shift
+    }
+
+    #[test]
+    fn inventory_holds_everything_once() {
+        let all: Vec<Piece> = SLOTS.iter().flat_map(|s| s.pieces()).collect();
+        assert_eq!(all.len(), 5 + 5 + ITEMS.len() + SHOP.len());
+        for i in 0..ITEMS.len() {
+            assert_eq!(all.iter().filter(|p| **p == Piece::Item(i)).count(), 1);
+        }
+        for i in 0..SHOP.len() {
+            assert_eq!(all.iter().filter(|p| **p == Piece::Good(i)).count(), 1);
+        }
+    }
+
+    #[test]
+    fn only_owned_things_can_be_worn() {
+        let mut m = Meta::default();
+        let locked = |p: &Piece| matches!(p, Piece::Item(_) | Piece::Good(_));
+        for p in SLOTS.iter().flat_map(|s| s.pieces()) {
+            assert_eq!(m.wear(p), !locked(&p), "{p:?}");
+        }
+        m.owned.extend(0..ITEMS.len());
+        m.bought.extend(0..SHOP.len());
+        for s in SLOTS {
+            for p in s.pieces() {
+                assert!(m.wear(p));
+                // Exactly one thing per slot, and it survives a restart.
+                let mut n = Meta::default();
+                n.parse(&m.serialize());
+                for m in [&m, &n] {
+                    assert_eq!(s.pieces().into_iter().filter(|q| m.wearing(*q)).collect::<Vec<_>>(), [p]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn weeks_settle_once() {
+        let mut m = Meta { league: 2, ..Default::default() };
+        m.check_week(100);
+        assert_eq!((m.amber, m.league), (0, 2), "no prize for turning up");
+        m.gain(1_000_000);
+        m.report();
+        let amber = m.amber;
+        m.check_week(101);
+        m.check_week(101);
+        assert_eq!((m.amber, m.league, m.week_xp, m.reports), (amber + 150, 3, 0, 0));
+        m.check_week(100); // clock moved backwards
+        assert_eq!((m.week, m.league), (101, 3));
+        m.check_week(109); // a long holiday costs one league, not eight
+        assert_eq!((m.amber, m.league), (amber + 150, 2));
+        let mut n = Meta::default();
+        m.week_xp = 77;
+        n.parse(&m.serialize());
+        assert_eq!((n.week, n.week_xp, n.league), (109, 77, 2));
+        n.parse("league=900\nreports=4000000000\n");
+        n.board();
     }
 
     #[test]

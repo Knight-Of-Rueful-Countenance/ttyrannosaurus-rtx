@@ -7,13 +7,14 @@
 //!   quality <0-4> / material <0-4> / calm / meteor / hole / quake
 //!   shop / tab / down / buy   open the shop, switch tab, move the selection, buy it
 //!   pull / pass / ad / revive / dismiss / amber <n> / day <offset> / equip <ITEM NAME>
+//!   league <0-5> / weekxp <n>   set the leaderboard up
 //!   mouse <u> <v> / click <u> <v>   in 0-1 window coordinates
 //!   shot <file.png>  save a frame
 //!   bench <frames>   print average frame time at the current quality
 //!   expect <text>    fail unless the screen contains text
 //!   once <line>      fail unless exactly one screen line equals this
 use crate::meta::ITEMS;
-use crate::sim::{Action, ACTIONS};
+use crate::sim::{Action, Panel, ACTIONS};
 use crate::{default_quality, gpu::{Gpu, Offscreen, QUALITY}, Core, Opts, Ui};
 use std::time::{Duration, Instant};
 
@@ -90,15 +91,17 @@ pub fn run(o: Opts) -> Result<(), String> {
                 core.act(a);
             }
             "pull" => core.sim.pull(&core.audio),
-            "shop" => core.sim.toggle_shop(),
+            "shop" => core.sim.toggle(Panel::Shop),
             "tab" => core.sim.shop_flip(),
             "down" => core.sim.shop_move(1),
             "buy" => core.sim.shop_buy(&core.audio),
-            "pass" => core.sim.toggle_pass(),
+            "pass" => core.sim.toggle(Panel::Pass),
             "ad" => core.sim.show_ad(),
             "revive" => core.sim.meta.revive(),
             "dismiss" => core.sim.dismiss(),
             "amber" => core.sim.meta.amber = arg.parse().map_err(|_| bad())?,
+            "league" => core.sim.meta.league = arg.parse::<usize>().ok().filter(|n| *n < 6).ok_or_else(bad)?,
+            "weekxp" => core.sim.meta.week_xp = arg.parse().map_err(|_| bad())?,
             "day" => core.sim.meta.day_offset = arg.parse().map_err(|_| bad())?,
             "equip" => {
                 let i = ITEMS.iter().position(|i| i.name == arg).ok_or_else(bad)?;

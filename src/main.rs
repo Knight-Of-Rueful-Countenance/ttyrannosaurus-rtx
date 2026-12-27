@@ -3,6 +3,7 @@ mod audio;
 mod console;
 mod gpu;
 mod headless;
+mod league;
 mod mesh;
 mod meta;
 mod music;
@@ -16,7 +17,7 @@ use audio::Audio;
 use gpu::{Gpu, QUALITY};
 use mesh::Library;
 use meta::Meta;
-use sim::{Action, Hint, Sim, ACTIONS, MATERIALS};
+use sim::{Action, Hint, Panel, Sim, ACTIONS, MATERIALS};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use term::Term;
@@ -197,11 +198,18 @@ impl Core {
             Action::Dismiss => sim.dismiss(),
             Action::Calm => sim.toggle_calm(),
             Action::Pull => sim.pull(&self.audio),
-            Action::Pass => sim.toggle_pass(),
+            Action::Pass => sim.toggle(Panel::Pass),
             Action::Shop => {
-                sim.toggle_shop();
-                if sim.shop_open {
+                sim.toggle(Panel::Shop);
+                if sim.is_open(Panel::Shop) {
                     sim.meta.discover(0);
+                }
+            }
+            Action::Inventory => sim.toggle(Panel::Inventory),
+            Action::Leaderboard => {
+                sim.toggle(Panel::Leaderboard);
+                if sim.is_open(Panel::Leaderboard) {
+                    sim.meta.discover(6);
                 }
             }
             Action::Ad => {
@@ -288,34 +296,31 @@ impl Core {
         if ui == Ui::Esc {
             return sim.close_opened();
         }
-        if sim.menu_open {
-            match ui {
-                Ui::Up => sim.menu_move(0, -1),
-                Ui::Down => sim.menu_move(0, 1),
-                Ui::Left => sim.menu_move(-1, 0),
-                Ui::Right => sim.menu_move(1, 0),
-                Ui::Enter => {
-                    let a = sim.menu_take();
-                    self.act(a);
-                }
-                _ => return !sim.close_opened(),
+        match (sim.opened(), ui) {
+            (None, _) => return false,
+            (Some(Panel::Menu), Ui::Up) => sim.menu_move(0, -1),
+            (Some(Panel::Menu), Ui::Down) => sim.menu_move(0, 1),
+            (Some(Panel::Menu), Ui::Left) => sim.menu_move(-1, 0),
+            (Some(Panel::Menu), Ui::Right) => sim.menu_move(1, 0),
+            (Some(Panel::Menu), Ui::Enter) => {
+                let a = sim.menu_take();
+                self.act(a);
             }
-            return true;
-        }
-        if sim.shop_open {
-            match ui {
-                Ui::Up => sim.shop_move(-1),
-                Ui::Down => sim.shop_move(1),
-                Ui::Left | Ui::Right => sim.shop_flip(),
-                Ui::Enter => sim.shop_buy(&self.audio),
-                _ => return !sim.close_opened(),
+            (Some(Panel::Shop), Ui::Up) => sim.shop_move(-1),
+            (Some(Panel::Shop), Ui::Down) => sim.shop_move(1),
+            (Some(Panel::Shop), Ui::Left | Ui::Right) => sim.shop_flip(),
+            (Some(Panel::Shop), Ui::Enter) => sim.shop_buy(&self.audio),
+            (Some(Panel::Inventory), Ui::Up) => sim.inventory_move(-1),
+            (Some(Panel::Inventory), Ui::Down) => sim.inventory_move(1),
+            (Some(Panel::Inventory), Ui::Left) => sim.inventory_flip(-1),
+            (Some(Panel::Inventory), Ui::Right) => sim.inventory_flip(1),
+            (Some(Panel::Inventory), Ui::Enter) => sim.inventory_wear(&self.audio),
+            _ => {
+                sim.close_opened();
+                return false;
             }
-            return true;
         }
-        if sim.pass_is_open() {
-            sim.close_opened();
-        }
-        false
+        true
     }
 
     /// Send bytes typed by the user to the shell, with appropriate ceremony.

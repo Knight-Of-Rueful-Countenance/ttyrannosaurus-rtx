@@ -21,7 +21,7 @@ Or build it with [Rust](https://rustup.rs): `cargo run --release`, with any opti
 ## Finding things
 
 **Ctrl+Shift+Space** opens a menu of everything, with shortcuts. The same menu is behind the **?** button
-in the bottom right, next to calm mode, sound, eggs, the shop and the pass. Hover for names.
+in the bottom right, next to calm mode, sound, eggs, your inventory, the shop, the pass and the leaderboard. Hover for names.
 
 New players get a short tutorial from the dinosaur (Ctrl+Shift+X skips it), and a few hints that each
 appear once. An open menu borrows the arrow keys, Enter and Esc; typing anything else closes it and goes
@@ -61,6 +61,11 @@ All of it is decoration: effects react to what is on screen and never change wha
 - **Discovery quests** in the Extinction Pass pay 60 Amber each for trying features.
 - **Fossil Pulls:** 70% common, 22% rare, 7% epic, 1% legendary. The 90th pull without a legendary
   is always Comic Sans. Duplicates pay a partial refund.
+- **The inventory** (Ctrl+Shift+I) has every dinosaur, letter material, meteor, font, sky and sound on one set
+  of shelves. Pick what to wear, or look at the silhouettes of what you cannot have yet. Works in calm mode.
+- **Weekly leagues** (Ctrl+Shift+L) rank the week's XP against nine rivals, one of whom is a rock. The top three
+  go up a league and last place goes down. `xX_grep_Xx` is always just ahead of you. Reporting him gives him 50 XP.
+  The rivals are made up on your own machine; nothing is sent anywhere.
 - **The Shoppe** sells skies and typing sounds from 500 to 65,000,000 Amber.
 - **The cookie** (bottom right) pays 0.2 Amber a click, more with upgrades. Bakers only work while
   the terminal is open. Golden cookies appear for 13 seconds every few minutes.

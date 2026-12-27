@@ -20,6 +20,8 @@ pub enum Action {
     Ad,
     Dinosaur,
     MeteorSkin,
+    Inventory,
+    Leaderboard,
     Revive,
     Meteor,
     BlackHole,
@@ -41,7 +43,7 @@ const fn entry(action: Action, key: char, name: &'static str, about: &'static st
 }
 
 /// Menu order: useful things first, then the rest.
-pub const ACTIONS: [Entry; 18] = [
+pub const ACTIONS: [Entry; 20] = [
     entry(Action::Copy, 'C', "COPY SCREEN", "THE WHOLE SCREEN. SELECTING TEXT IS FOR LESSER TERMINALS", true),
     entry(Action::Paste, 'V', "PASTE", "FROM THE CLIPBOARD, INTO THE SHELL", true),
     entry(Action::Calm, 'A', "CALM MODE", "HIDES ALL OF THIS. FOR MEETINGS", true),
@@ -51,9 +53,11 @@ pub const ACTIONS: [Entry; 18] = [
     entry(Action::Letters, 'M', "LETTER MATERIAL", "CHROME, GOLD, GLASS, MEAT, AND WHATEVER YOU HATCH", true),
     entry(Action::Font, 'F', "FONT", "COMIC SANS, IF YOU ARE WORTHY", true),
     entry(Action::Dinosaur, 'D', "DINOSAUR", "SWITCH BETWEEN THE DINOSAURS YOU OWN", true),
+    entry(Action::Inventory, 'I', "INVENTORY", "EVERYTHING YOU OWN, AND EVERYTHING YOU DON'T", true),
     entry(Action::Pull, 'G', "FOSSIL PULL", "HATCH AN EGG FOR 160 AMBER", false),
     entry(Action::Shop, 'H', "SHOP", "SKIES, SOUNDS AND COOKIE UPGRADES", false),
     entry(Action::Pass, 'P', "EXTINCTION PASS", "QUESTS, AND THINGS LEFT TO DISCOVER", false),
+    entry(Action::Leaderboard, 'L', "LEADERBOARD", "THIS WEEK'S RIVALS. ONE OF THEM IS ALWAYS AHEAD", false),
     entry(Action::Ad, 'W', "WATCH AN AD", "30 AMBER FOR 15 SECONDS OF YOUR LIFE", false),
     entry(Action::MeteorSkin, 'T', "METEOR SKIN", "SWITCH BETWEEN THE METEORS YOU OWN", false),
     entry(Action::Revive, 'R', "REVIVE DINOSAUR", "50 AMBER. ONLY IF YOU LET HIM DIE", false),
@@ -61,10 +65,19 @@ pub const ACTIONS: [Entry; 18] = [
     entry(Action::BlackHole, 'B', "BLACK HOLE", "THE TEXT COMES BACK", false),
     entry(Action::Earthquake, 'E', "EARTHQUAKE", "PERCUSSIVE MAINTENANCE", false),
 ];
-const PER_COLUMN: usize = 9;
+const PER_COLUMN: usize = 10;
 
 /// Right to left, most important first: narrow windows drop them from the end.
-const BAR: [Action; 6] = [Action::Menu, Action::Calm, Action::Sound, Action::Pull, Action::Shop, Action::Pass];
+const BAR: [Action; 8] = [
+    Action::Menu,
+    Action::Calm,
+    Action::Sound,
+    Action::Pull,
+    Action::Inventory,
+    Action::Shop,
+    Action::Pass,
+    Action::Leaderboard,
+];
 const BAR_STEP: f32 = 1.4;
 
 const LESSONS: [&str; 4] = [
@@ -82,12 +95,14 @@ pub enum Hint {
     Copy,
     Calm,
     Quality,
+    Inventory,
 }
-const HINTS: [&str; 4] = [
+const HINTS: [&str; 5] = [
     "YOU CAN AFFORD AN EGG. CTRL+SHIFT+G",
     "CTRL+SHIFT+C COPIES THE WHOLE SCREEN",
     "THREE ERRORS IN A ROW. CTRL+SHIFT+A FOR CALM MODE. NO JUDGEMENT.",
     "RUNNING SLOW? CTRL+SHIFT+Q CHANGES THE QUALITY",
+    "YOU OWN SEVERAL THINGS. CTRL+SHIFT+I TO CHOOSE WHAT TO WEAR",
 ];
 
 /// Rewrite shortcut hints for tab mode, where the host terminal keeps Ctrl+Shift for itself.
@@ -122,9 +137,7 @@ impl Sim {
     }
 
     pub fn toggle_menu(&mut self) {
-        let open = !self.menu_open;
-        self.close_panels();
-        self.menu_open = open;
+        self.toggle(Panel::Menu);
         self.menu_sel = 0;
         if self.meta.tutorial == 3 {
             self.meta.set_tutorial(DONE);
@@ -242,6 +255,14 @@ impl Sim {
                     out[METEOR as usize].push(egg);
                     continue;
                 }
+                Action::Inventory => {
+                    let (color, glow, _) = self.rex_look(self.meta.rex.map(|i| ITEMS[i].kind));
+                    let mut rex = tile(front, [0.95 * size; 3], color, glow);
+                    rex.rot = Quat::from_rotation_y(-0.35).into();
+                    out[REX as usize].push(rex);
+                    continue;
+                }
+                Action::Leaderboard => ("\u{1F3C6}", [1.0, 0.65, 0.1]),
                 Action::Calm => ("\u{262E}", [0.2, 1.0, 0.45]),
                 Action::Sound => ("\u{266A}", [0.3, 0.8, 1.0]),
                 Action::Shop => ("$", [1.0, 0.65, 0.1]),
@@ -349,7 +370,7 @@ impl Sim {
     }
 }
 
-fn tile(pos: Vec3, scale: [f32; 3], color: [f32; 3], glow: f32) -> Instance {
+pub(super) fn tile(pos: Vec3, scale: [f32; 3], color: [f32; 3], glow: f32) -> Instance {
     Instance { pos: pos.into(), mat: 4.0, rot: Quat::IDENTITY.into(), scale, seed: 0.0, color, glow }
 }
 
@@ -380,7 +401,7 @@ mod tests {
         s.toggle_menu();
         assert_eq!(s.menu_letter('Z'), None);
         assert_eq!(s.menu_letter('H'), Some(Action::Shop));
-        assert!(!s.menu_open);
+        assert!(!s.is_open(Panel::Menu));
         s.calm = true;
         s.toggle_menu();
         assert_eq!(s.menu_letter('K'), None, "hidden in calm mode");
@@ -391,9 +412,9 @@ mod tests {
         let mut s = Sim::new(0.47, Meta::load(None));
         s.toggle_menu();
         s.menu_move(0, -1);
-        assert_eq!(s.menu_sel, 17);
+        assert_eq!(s.menu_sel, 19);
         s.menu_move(1, 0);
-        assert_eq!(s.menu_sel, 8);
+        assert_eq!(s.menu_sel, 9);
         s.calm = true;
         s.toggle_menu();
         s.toggle_menu();

@@ -402,7 +402,7 @@ mod host {
             }
             return;
         }
-        if let ([c], true) = (&k[..], core.sim.menu_open) {
+        if let ([c], true) = (&k[..], core.sim.is_open(crate::sim::Panel::Menu)) {
             if let Some(a) = core.sim.menu_letter(c.to_ascii_uppercase() as char) {
                 return core.act(a);
             }
