@@ -30,6 +30,10 @@ from it, and **F2** closes ads and skips the tutorial. The mouse works; hold Shi
 normal way, though there is no text, only a picture of some. Smaller windows are faster. Moving `trtx.exe`
 means running `--install-tab` again.
 
+The orchestra does not care which tab you are looking at. It keeps playing from the background, and every
+extra tab brings its own orchestra, none of them in time with the others. This is a feature. `--mute` starts
+a tab silent.
+
 ## Things that happen
 
 - Typed letters fall from orbit. Backspaced letters explode. Fast typing builds a combo.
