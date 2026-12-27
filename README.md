@@ -74,11 +74,14 @@ All of it is decoration: effects react to what is on screen and never change wha
   an egg and some gravel. Typing closes it.
 - **Limited-time events** give bonus XP for one command, which changes daily. They always end in under five
   minutes and never end.
+- **Guilt:** the dinosaur counts the days since you last ran `sudo`, committed, deleted something, clicked the cookie
+  or hatched an egg. He brings it up when you pause. Typing sends him away.
 - **Ads** are for games that do not exist, appear every 40 commands, and never appear over
   full-screen apps. Typing still reaches the shell while one is open.
 - Calm mode hides all of it.
 
-Progress lives in `%APPDATA%\TTYrannosaurusRTX\save.txt`: counters and unlocks only, never commands.
+Progress lives in `%APPDATA%\TTYrannosaurusRTX\save.txt`: counters and unlocks, never commands.
+The dinosaur's day counts are in there too.
 With two windows open, the last one to save wins.
 
 ## Honest technical notes

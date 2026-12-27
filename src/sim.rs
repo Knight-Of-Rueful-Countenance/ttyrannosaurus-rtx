@@ -1,5 +1,6 @@
 //! Physics for text. Written with a straight face.
 mod guide;
+mod guilt;
 mod inventory;
 mod leaderboard;
 mod offers;
@@ -8,7 +9,7 @@ pub use guide::{Action, Hint, ACTIONS};
 use crate::audio::{Audio, Sfx};
 use crate::gpu::{Globals, Instance};
 use crate::mesh::{Library, CHIPS, COOKIE, CUBE, METEOR, REX};
-use crate::meta::{Kind, Meta, Sale, Stat, Ware, AD_REWARD, DISCOVERIES, DISCOVERY_REWARD, DONE, ITEMS, PULL_COST, QUESTS, RARITY, SHOP, TIERS, UPGRADES};
+use crate::meta::{Habit, Kind, Meta, Sale, Stat, Ware, AD_REWARD, DISCOVERIES, DISCOVERY_REWARD, DONE, ITEMS, PULL_COST, QUESTS, RARITY, SHOP, TIERS, UPGRADES};
 use crate::term::Term;
 use glam::{vec3, vec4, EulerRot, Mat4, Quat, Vec3};
 use std::collections::VecDeque;
@@ -156,6 +157,7 @@ pub struct Sim {
     /// (week, best place seen), so each overtake is announced once.
     best_place: (i64, usize),
     offers: offers::Offers,
+    guilt: guilt::Guilt,
     menu_sel: usize,
     pub muted: bool,
     /// A full-screen app is running.
@@ -246,6 +248,7 @@ impl Sim {
             in_tab: false,
             material: meta.material,
             offers: offers::Offers::new(&meta),
+            guilt: guilt::Guilt::new(),
             meta,
             popups: VecDeque::new(),
             toast: None,
@@ -331,6 +334,7 @@ impl Sim {
         self.close_panels();
         match self.meta.pull() {
             Some(p) => {
+                self.did(Habit::Egg);
                 self.popup = None;
                 self.reveal = Some(Reveal { t: 0.0, item: p.item, refund: p.refund });
                 audio.play(Sfx::Suck, 1.3);
@@ -420,6 +424,7 @@ impl Sim {
             return false;
         }
         self.lesson_cookie();
+        self.did(Habit::Cookie);
         let gold = self.is_golden();
         let x = self.meta.click_cookie(gold);
         self.cookie_hit = 1.0;
@@ -494,6 +499,7 @@ impl Sim {
         } else if !self.panel_open() {
             self.skip_tutorial();
         }
+        self.hush();
         self.close_panels();
         self.popups.clear();
         self.popup = None;
@@ -577,6 +583,7 @@ impl Sim {
         self.meta.bake(dt);
         self.step_guide(dt);
         self.step_offers(dt);
+        self.step_guilt(dt);
         self.cookie_hit = (self.cookie_hit - dt * 6.0).max(0.0);
         self.golden -= dt;
         if self.golden < -13.0 {
@@ -1000,7 +1007,10 @@ impl Sim {
         if !first.is_empty() {
             match first {
                 "clear" | "cls" | "clear-host" => self.meta.bump(Stat::Holes),
-                "rm" | "del" | "rmdir" | "rd" | "erase" | "remove-item" => self.meta.bump(Stat::Meteors),
+                "rm" | "del" | "rmdir" | "rd" | "erase" | "remove-item" => {
+                    self.did(Habit::Delete);
+                    self.meta.bump(Stat::Meteors);
+                }
                 _ => {}
             }
             self.in_vim = ["vim", "vi", "nvim"].contains(&first) as u8;
@@ -1008,6 +1018,11 @@ impl Sim {
                 self.err_run = 0;
             }
             self.event_command(&cmd);
+            if first == "sudo" {
+                self.did(Habit::Sudo);
+            } else if runs(&cmd, "git commit") {
+                self.did(Habit::Commit);
+            }
             // Nobody gets an ad in the middle of a lesson.
             if self.meta.command() && self.meta.tutorial == DONE {
                 self.show_ad();
@@ -1482,6 +1497,7 @@ impl Sim {
         self.draw_event(&mut out, lib);
         self.draw_bar(&mut out, lib);
         self.draw_lesson(&mut out, lib);
+        self.draw_guilt(&mut out, lib);
         self.overlays(&mut out, lib);
         if let Some(p) = &self.popup {
             let n = p.text.chars().count() as f32;
@@ -1738,6 +1754,11 @@ impl Sim {
             ],
         }
     }
+}
+
+/// Is this command `what`, with or without arguments?
+fn runs(cmd: &str, what: &str) -> bool {
+    cmd.strip_prefix(what).is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
 }
 
 /// Longer messages stay up longer.

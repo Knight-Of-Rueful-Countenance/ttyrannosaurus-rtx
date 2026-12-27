@@ -340,15 +340,8 @@ impl Sim {
         }
     }
 
-    pub(super) fn draw_lesson(&self, out: &mut Vec<Vec<Instance>>, lib: &mut Library) {
-        if !self.teaching() {
-            return;
-        }
-        let step = self.meta.tutorial as usize;
-        // Only point at buttons that fit in this window.
-        let button = [Action::Pull, Action::Menu].get(step.wrapping_sub(2)).and_then(|b| (0..self.bar_len()).find(|i| BAR[*i] == *b));
-        let say = if step >= 2 && button.is_none() { LESSONS[step].split(", OR").next().unwrap() } else { LESSONS[step] };
-        let (say, skip) = (&keys(self.in_tab, say), &keys(self.in_tab, "CTRL+SHIFT+X TO SKIP"));
+    /// The dinosaur has something to say.
+    pub(super) fn bubble(&self, out: &mut Vec<Vec<Instance>>, lib: &mut Library, say: &str, small: &str) {
         let half = self.cols as f32 * self.cw / 2.0;
         let size = 0.95f32.min((half * 2.0 - 2.0) / (say.len() as f32 * self.cw));
         let w = say.len() as f32 * self.cw * size + 1.0;
@@ -365,7 +358,18 @@ impl Sim {
         }
         let ink = [0.02, 0.015, 0.05];
         self.text(out, lib, say, at + Vec3::Y * 0.35, size, Quat::IDENTITY, ink, 0.0, 4.0);
-        self.text(out, lib, skip, at - Vec3::Y * 0.6, 0.55, Quat::IDENTITY, [0.16, 0.10, 0.28], 0.0, 4.0);
+        self.text(out, lib, small, at - Vec3::Y * 0.6, 0.55, Quat::IDENTITY, [0.16, 0.10, 0.28], 0.0, 4.0);
+    }
+
+    pub(super) fn draw_lesson(&self, out: &mut Vec<Vec<Instance>>, lib: &mut Library) {
+        if !self.teaching() {
+            return;
+        }
+        let step = self.meta.tutorial as usize;
+        // Only point at buttons that fit in this window.
+        let button = [Action::Pull, Action::Menu].get(step.wrapping_sub(2)).and_then(|b| (0..self.bar_len()).find(|i| BAR[*i] == *b));
+        let say = if step >= 2 && button.is_none() { LESSONS[step].split(", OR").next().unwrap() } else { LESSONS[step] };
+        self.bubble(out, lib, &keys(self.in_tab, say), &keys(self.in_tab, "CTRL+SHIFT+X TO SKIP"));
         // Point at the thing.
         let target = if step == 1 { Some(self.cookie_pos()) } else { button.map(|i| self.bar_pos(i)) };
         if let Some(t) = target {

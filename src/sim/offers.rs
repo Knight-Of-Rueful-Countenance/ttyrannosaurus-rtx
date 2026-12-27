@@ -72,8 +72,7 @@ impl Sim {
     /// Pay out if this command is the one on offer. `cmd` is trimmed and lower case.
     pub(super) fn event_command(&mut self, cmd: &str) {
         let (what, times) = self.event();
-        let hit = cmd.strip_prefix(what).is_some_and(|rest| rest.is_empty() || rest.starts_with(' '));
-        if hit && !self.calm {
+        if runs(cmd, what) && !self.calm {
             let bonus = crate::meta::COMMAND_XP * (times - 1);
             self.meta.gain(bonus);
             let at = self.banner_at().unwrap_or(self.cookie_pos()) + vec3(0.0, 0.9, 0.6);

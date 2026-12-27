@@ -7,6 +7,7 @@
 //!   quality <0-4> / material <0-4> / calm / meteor / hole / quake
 //!   shop / tab / down / buy   open the shop, switch tab, move the selection, buy it
 //!   pull / pass / ad / revive / dismiss / amber <n> / day <offset> / equip <ITEM NAME>
+//!   neglect <days>   give the dinosaur something to bring up at the next pause
 //!   league <0-5> / weekxp <n>   set the leaderboard up
 //!   mouse <u> <v> / click <u> <v>   in 0-1 window coordinates
 //!   shot <file.png>  save a frame
@@ -100,6 +101,7 @@ pub fn run(o: Opts) -> Result<(), String> {
             "revive" => core.sim.meta.revive(),
             "dismiss" => core.sim.dismiss(),
             "amber" => core.sim.meta.amber = arg.parse().map_err(|_| bad())?,
+            "neglect" => core.sim.neglect(arg.parse().map_err(|_| bad())?),
             "league" => core.sim.meta.league = arg.parse::<usize>().ok().filter(|n| *n < 6).ok_or_else(bad)?,
             "weekxp" => core.sim.meta.week_xp = arg.parse().map_err(|_| bad())?,
             "day" => core.sim.meta.day_offset = arg.parse().map_err(|_| bad())?,

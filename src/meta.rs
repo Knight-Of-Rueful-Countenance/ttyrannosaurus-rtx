@@ -210,6 +210,17 @@ pub const QUESTS: [(Stat, u64, &str); 7] = [
     (Stat::VimEscapes, 1, "EXIT VIM UNASSISTED x{}"),
 ];
 
+/// Things the dinosaur likes to see regularly.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Habit {
+    Sudo,
+    Commit,
+    Delete,
+    Cookie,
+    Egg,
+}
+pub const HABITS: [Habit; 5] = [Habit::Sudo, Habit::Commit, Habit::Delete, Habit::Cookie, Habit::Egg];
+
 /// One-off quests that exist to make people press things.
 pub const DISCOVERIES: [&str; 7] = [
     "OPEN THE SHOP",
@@ -268,6 +279,10 @@ pub struct Meta {
     pub reports: u32,
     /// Starter packs bought. Most people would need one.
     pub packs: u32,
+    /// Days since each of the HABITS, for guilt.
+    pub since: [u32; HABITS.len()],
+    /// Days between the last visit and this one, if it was more than a night. Not saved.
+    pub away: u32,
     keys: u32,
     pub toasts: VecDeque<String>,
     pub cues: Vec<Sfx>,
@@ -364,6 +379,7 @@ impl Meta {
                     match q {
                         Some(("count", i)) => self.counts[i] = n.unwrap_or(0),
                         Some(("up", i)) => self.ups[i] = small.unwrap_or(0).min(500),
+                        Some(("since", i)) if i < HABITS.len() => self.since[i] = small.unwrap_or(0),
                         Some(("level", i)) => self.levels[i] = small.unwrap_or(0).min(40),
                         _ => {}
                     }
@@ -410,6 +426,9 @@ impl Meta {
             s += &format!("count.{i}={}\nlevel.{i}={}\nup.{i}={}\n", self.counts[i], self.levels[i], self.ups[i]);
         }
         s += &format!("week={}\nweek_xp={}\nleague={}\nreports={}\n", self.week, self.week_xp, self.league, self.reports);
+        for (i, n) in self.since.iter().enumerate() {
+            s += &format!("since.{i}={n}\n");
+        }
         s += &format!("packs={}\nclicks={}\ntutorial={}\nhints={}\nfound={}\n", self.packs, self.clicks, self.tutorial, self.hints, self.found);
         s
     }
@@ -538,11 +557,16 @@ impl Meta {
         m < FREE_LETTERS || self.has(Kind::Finish(m))
     }
 
-    fn roll(&mut self, n: u32) -> u32 {
+    pub fn roll(&mut self, n: u32) -> u32 {
         self.rng ^= self.rng << 13;
         self.rng ^= self.rng >> 7;
         self.rng ^= self.rng << 17;
         ((self.rng >> 32) % n as u64) as u32
+    }
+
+    pub fn did(&mut self, h: Habit) {
+        self.since[h as usize] = 0;
+        self.dirty = true;
     }
 
     pub fn day(&self) -> i64 {
@@ -560,6 +584,11 @@ impl Meta {
         let first = self.last_day == 0;
         self.last_day = day;
         self.dirty = true;
+        if !first {
+            let gap = gap.min(1_000_000) as u32;
+            self.since = self.since.map(|n| n.saturating_add(gap));
+            self.away = if gap > 1 { gap } else { 0 };
+        }
         if self.lost.is_none() && !first && gap > 1 && self.streak > 1 {
             self.lost = Some(self.streak);
             self.grief = 0;
@@ -1058,6 +1087,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn neglect_is_counted_in_days() {
+        let mut m = Meta::default();
+        m.check_day();
+        assert_eq!((m.since, m.away), ([0; 5], 0), "no guilt on the first day");
+        m.day_offset = 1;
+        m.check_day();
+        m.did(Habit::Commit);
+        m.day_offset = 4;
+        m.check_day();
+        m.check_day();
+        assert_eq!((m.since, m.away), ([4, 3, 4, 4, 4], 3));
+        let mut n = Meta::default();
+        n.parse(&m.serialize());
+        assert_eq!(n.since, m.since);
+        n.parse("since.6=9\nsince.0=lots\n");
+        assert_eq!(n.since[0], 0);
+        assert!(HABITS.iter().enumerate().all(|(i, h)| *h as usize == i));
     }
 
     #[test]
