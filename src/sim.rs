@@ -127,6 +127,8 @@ pub struct Sim {
     pub rows: usize,
     pub cols: usize,
     pub calm: bool,
+    /// Running inside another terminal, which changes the keys.
+    pub in_tab: bool,
     pub material: usize,
     pub meta: Meta,
     popups: VecDeque<(String, [f32; 3])>,
@@ -223,6 +225,7 @@ impl Sim {
             rows: 0,
             cols: 0,
             calm: false,
+            in_tab: false,
             material: meta.material,
             meta,
             popups: VecDeque::new(),
@@ -585,7 +588,7 @@ impl Sim {
             t.1 += dt;
         }
         if self.toast.as_ref().is_none_or(|t| t.1 > toast_time(&t.0)) {
-            self.toast = self.meta.toasts.pop_front().map(|t| (t, 0.0));
+            self.toast = self.meta.toasts.pop_front().map(|t| (guide::keys(self.in_tab, &t), 0.0));
         }
 
         if let Some(r) = &mut self.reveal {

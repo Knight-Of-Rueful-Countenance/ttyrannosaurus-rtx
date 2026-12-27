@@ -90,6 +90,17 @@ const HINTS: [&str; 4] = [
     "RUNNING SLOW? CTRL+SHIFT+Q CHANGES THE QUALITY",
 ];
 
+/// Rewrite shortcut hints for tab mode, where the host terminal keeps Ctrl+Shift for itself.
+pub(super) fn keys(in_tab: bool, s: &str) -> String {
+    if !in_tab {
+        return s.into();
+    }
+    s.replace("CTRL+SHIFT + THE LETTER", "PRESS THE LETTER")
+        .replace("CTRL+SHIFT+SPACE", "F1")
+        .replace("CTRL+SHIFT+X", "F2")
+        .replace("CTRL+SHIFT+", "F1 THEN ")
+}
+
 impl Action {
     pub fn from_key(key: char) -> Option<Action> {
         ACTIONS.iter().find(|e| e.key == key).map(|e| e.action)
@@ -133,6 +144,13 @@ impl Sim {
         a
     }
 
+    /// Pick a menu entry by its letter.
+    pub fn menu_letter(&mut self, key: char) -> Option<Action> {
+        let a = self.menu_entries().iter().find(|e| e.key == key)?.action;
+        self.close_panels();
+        Some(a)
+    }
+
     /// Centre and half-width of a menu entry, and the row height.
     fn menu_cell(&self, i: usize) -> (Vec3, f32, f32) {
         let (w, h) = self.panel_half();
@@ -157,7 +175,7 @@ impl Sim {
         let (w, h) = self.panel_half();
         let (white, gold, dim) = ([0.75, 0.85, 1.0], [1.0, 0.6, 0.1], [0.35, 0.4, 0.55]);
         self.fitted(out, lib, "EVERYTHING THIS CAN DO", vec3(0.0, h * 0.84, PANEL_Z + 0.2), 1.7, w * 1.6, gold, 0.6);
-        self.fitted(out, lib, "CTRL+SHIFT + THE LETTER", vec3(0.0, h * 0.66, PANEL_Z), 0.75, w * 1.6, dim, 0.7);
+        self.fitted(out, lib, &keys(self.in_tab, "CTRL+SHIFT + THE LETTER"), vec3(0.0, h * 0.66, PANEL_Z), 0.75, w * 1.6, dim, 0.7);
         let entries = self.menu_entries();
         for (i, e) in entries.iter().enumerate() {
             let (p, half, row) = self.menu_cell(i);
@@ -239,7 +257,7 @@ impl Sim {
         }
         let cookie = !self.calm && self.over_cookie();
         let label = match hover {
-            Some(i) => BAR[i].label(),
+            Some(i) => keys(self.in_tab, &BAR[i].label()),
             None if cookie => format!("COOKIE: {:.1} AMBER PER CLICK. UPGRADES IN THE SHOP", self.meta.per_click()),
             None => return,
         };
@@ -304,7 +322,7 @@ impl Sim {
         // Only point at buttons that fit in this window.
         let button = [Action::Pull, Action::Menu].get(step.wrapping_sub(2)).and_then(|b| (0..self.bar_len()).find(|i| BAR[*i] == *b));
         let say = if step >= 2 && button.is_none() { LESSONS[step].split(", OR").next().unwrap() } else { LESSONS[step] };
-        let skip = "CTRL+SHIFT+X TO SKIP";
+        let (say, skip) = (&keys(self.in_tab, say), &keys(self.in_tab, "CTRL+SHIFT+X TO SKIP"));
         let half = self.cols as f32 * self.cw / 2.0;
         let size = 0.95f32.min((half * 2.0 - 2.0) / (say.len() as f32 * self.cw));
         let w = say.len() as f32 * self.cw * size + 1.0;
@@ -348,6 +366,24 @@ mod tests {
         }
         assert!(BAR[1..3].iter().all(|b| ACTIONS.iter().any(|e| e.action == *b && e.calm)));
         assert!(BAR[1..].iter().all(|b| ACTIONS.iter().any(|e| e.action == *b)));
+    }
+
+    #[test]
+    fn tab_mode_hints_name_keys_that_work() {
+        let all = LESSONS.iter().chain(&HINTS).map(|s| s.to_string()).chain(ACTIONS.iter().map(|e| e.action.label()));
+        for s in all.chain([Action::Menu.label()]) {
+            assert_eq!(keys(false, &s), s);
+            assert!(!keys(true, &s).contains("CTRL"), "{s}");
+        }
+        assert_eq!(keys(true, LESSONS[2]), "HAVE A FREE EGG. F1 THEN G, OR CLICK THE EGG.");
+        let mut s = Sim::new(0.47, Meta::load(None));
+        s.toggle_menu();
+        assert_eq!(s.menu_letter('Z'), None);
+        assert_eq!(s.menu_letter('H'), Some(Action::Shop));
+        assert!(!s.menu_open);
+        s.calm = true;
+        s.toggle_menu();
+        assert_eq!(s.menu_letter('K'), None, "hidden in calm mode");
     }
 
     #[test]

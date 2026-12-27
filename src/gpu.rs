@@ -407,3 +407,54 @@ impl Gpu {
         self.queue.submit([enc.finish()]);
     }
 }
+
+/// Somewhere to render when there is no window, and a way to get the pixels back.
+pub struct Offscreen {
+    tex: wgpu::Texture,
+    pub view: wgpu::TextureView,
+    buf: wgpu::Buffer,
+    w: u32,
+    stride: u32,
+}
+
+impl Offscreen {
+    pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+    pub fn new(gpu: &Gpu, w: u32, h: u32) -> Self {
+        let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: Self::FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let stride = (w * 4).div_ceil(256) * 256;
+        let buf = buffer(&gpu.device, (stride * h) as u64, wgpu::BufferUsages::MAP_READ);
+        Offscreen { view: tex.create_view(&Default::default()), tex, buf, w, stride }
+    }
+
+    /// Tightly packed RGBA. Waits for the GPU to finish.
+    pub fn read(&self, gpu: &Gpu) -> Vec<u8> {
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            self.tex.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &self.buf,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(self.stride), rows_per_image: None },
+            },
+            self.tex.size(),
+        );
+        gpu.queue.submit([enc.finish()]);
+        self.buf.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+        gpu.device.poll(wgpu::Maintain::Wait);
+        let mut px = Vec::with_capacity((self.w * 4 * self.tex.height()) as usize);
+        for row in self.buf.slice(..).get_mapped_range().chunks(self.stride as usize).take(self.tex.height() as usize) {
+            px.extend_from_slice(&row[..self.w as usize * 4]);
+        }
+        self.buf.unmap();
+        px
+    }
+}

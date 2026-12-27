@@ -19,6 +19,17 @@ to the shell.
 
 Ctrl +/- changes text size. The mouse wheel scrolls back.
 
+## Inside Windows Terminal
+
+    trtx --install-tab     # adds it to the new tab menu; --uninstall-tab removes it
+    trtx --sixel           # or just run it in the current tab
+
+Works by printing every frame as a sixel image. Needs Windows Terminal 1.22 or newer.
+Windows Terminal keeps the Ctrl+Shift shortcuts for itself, so **F1** opens the menu, **F1 then a letter** picks
+from it, and **F2** closes ads and skips the tutorial. The mouse works; hold Shift to select text the
+normal way, though there is no text, only a picture of some. Smaller windows are faster. Moving `trtx.exe`
+means running `--install-tab` again.
+
 ## Things that happen
 
 - Typed letters fall from orbit. Backspaced letters explode. Fast typing builds a combo.

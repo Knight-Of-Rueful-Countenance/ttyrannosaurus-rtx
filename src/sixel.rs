@@ -1,0 +1,626 @@
+//! A terminal, drawing a picture of a terminal, inside a terminal.
+//!
+//! `trtx --sixel` renders without a window and prints every frame to the host terminal as a sixel
+//! image. Windows only, needs Windows Terminal 1.22 or newer.
+//! Set TRTX_SIXEL_LOG=<file> to get per-frame timings as CSV.
+
+/// Pixels that moved less than this (summed over RGB) since they were last sent are not resent.
+const TOLERANCE: i32 = 12;
+const COLORS: usize = 256;
+
+/// Turns RGBA frames into sixels, sending only what changed since the previous one.
+pub struct Encoder {
+    w: usize,
+    h: usize,
+    /// What the host is showing, or None where it has never been told.
+    shown: Vec<Option<[u8; 3]>>,
+}
+
+fn bin(p: [u8; 3]) -> usize {
+    (p[0] as usize >> 3) << 10 | (p[1] as usize >> 3) << 5 | p[2] as usize >> 3
+}
+
+fn channel(bin: u16, axis: usize) -> u32 {
+    (bin as u32 >> (10 - 5 * axis)) & 31
+}
+
+/// Split the used colours into at most COLORS boxes. Returns bin -> palette index, and the palette.
+fn palette(hist: &[u32]) -> (Vec<u8>, Vec<[u32; 3]>) {
+    struct Box {
+        range: std::ops::Range<usize>,
+        axis: usize,
+        mean: [f32; 3],
+        score: f32,
+    }
+    let mut bins: Vec<u16> = (0..hist.len()).filter(|i| hist[*i] > 0).map(|i| i as u16).collect();
+    let measure = |bins: &[u16], range: std::ops::Range<usize>| {
+        let (mut n, mut sum, mut sq) = (0.0f32, [0.0f32; 3], [0.0f32; 3]);
+        for b in &bins[range.clone()] {
+            let c = hist[*b as usize] as f32;
+            n += c;
+            for a in 0..3 {
+                let v = channel(*b, a) as f32;
+                sum[a] += v * c;
+                sq[a] += v * v * c;
+            }
+        }
+        let mean = sum.map(|s| s / n);
+        let var: [f32; 3] = std::array::from_fn(|a| sq[a] / n - mean[a] * mean[a]);
+        let axis = (0..3).max_by(|a, b| var[*a].total_cmp(&var[*b])).unwrap();
+        // Square root of the population, or the sky takes every colour and the letters get none.
+        let score = if range.len() > 1 { var[axis].max(1e-6) * n.sqrt() } else { 0.0 };
+        Box { range, axis, mean, score }
+    };
+    if bins.is_empty() {
+        return (vec![0; hist.len()], vec![]);
+    }
+    let mut boxes = vec![measure(&bins, 0..bins.len())];
+    while boxes.len() < COLORS {
+        let i = (0..boxes.len()).max_by(|a, b| boxes[*a].score.total_cmp(&boxes[*b].score)).unwrap();
+        if boxes[i].score <= 0.0 {
+            break;
+        }
+        let Box { range, axis, mean, .. } = &boxes[i];
+        let (range, axis, cut) = (range.clone(), *axis, mean[*axis]);
+        let part = &mut bins[range.clone()];
+        let mut mid = 0;
+        for j in 0..part.len() {
+            if channel(part[j], axis) as f32 <= cut {
+                part.swap(mid, j);
+                mid += 1;
+            }
+        }
+        if mid == 0 || mid == part.len() {
+            boxes[i].score = 0.0; // rounding: nothing left worth splitting
+            continue;
+        }
+        boxes[i] = measure(&bins, range.start..range.start + mid);
+        boxes.push(measure(&bins, range.start + mid..range.end));
+    }
+    let mut lut = vec![0u8; hist.len()];
+    let mut colors = vec![];
+    for (i, b) in boxes.iter().enumerate() {
+        for c in &bins[b.range.clone()] {
+            lut[*c as usize] = i as u8;
+        }
+        // Sixel colours are percentages, for reasons known only to DEC.
+        colors.push(b.mean.map(|m| (m * 100.0 / 31.0).round() as u32));
+    }
+    (lut, colors)
+}
+
+fn number(out: &mut Vec<u8>, n: usize) {
+    out.extend_from_slice(n.to_string().as_bytes());
+}
+
+/// One six pixel high band. `cells` holds a palette index per pixel, or None to leave it alone.
+fn band(cells: &[Option<u8>], w: usize, bits: &mut [u8], out: &mut Vec<u8>) {
+    let mut span = [(usize::MAX, 0usize); COLORS];
+    for (y, row) in cells.chunks(w).enumerate() {
+        for (x, c) in row.iter().enumerate() {
+            if let Some(c) = *c {
+                let c = c as usize;
+                bits[c * w + x] |= 1 << y;
+                span[c] = (span[c].0.min(x), span[c].1.max(x + 1));
+            }
+        }
+    }
+    let mut first = true;
+    for (c, (from, to)) in span.into_iter().enumerate().filter(|(_, s)| s.0 < s.1) {
+        if !first {
+            out.push(b'$');
+        }
+        first = false;
+        out.push(b'#');
+        number(out, c);
+        let mut run = |n: usize, v: u8| {
+            let ch = v + 63;
+            if n > 3 {
+                out.push(b'!');
+                number(out, n);
+                out.push(ch);
+            } else {
+                out.extend(std::iter::repeat_n(ch, n));
+            }
+        };
+        run(from, 0);
+        let row = &mut bits[c * w + from..c * w + to];
+        for same in row.chunk_by(|a, b| a == b) {
+            run(same.len(), same[0]);
+        }
+        row.fill(0);
+    }
+    out.push(b'-');
+}
+
+impl Encoder {
+    pub fn new(w: usize, h: usize) -> Self {
+        Encoder { w, h, shown: vec![None; w * h] }
+    }
+
+    /// Returns None if the frame looks the same as the last one.
+    pub fn encode(&mut self, rgba: &[u8]) -> Option<Vec<u8>> {
+        let w = self.w;
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let rows = self.h.div_ceil(6).div_ceil(threads) * 6;
+        let mut changed = vec![false; w * self.h];
+        let hists: Vec<Vec<u32>> = std::thread::scope(|s| {
+            let jobs: Vec<_> = rgba
+                .chunks(rows * w * 4)
+                .zip(self.shown.chunks_mut(rows * w))
+                .zip(changed.chunks_mut(rows * w))
+                .map(|((px, shown), changed)| {
+                    s.spawn(move || {
+                        let mut hist = vec![0u32; 1 << 15];
+                        for ((p, old), ch) in px.chunks_exact(4).zip(shown).zip(changed) {
+                            let new = [p[0], p[1], p[2]];
+                            let same = old.is_some_and(|o| (0..3).map(|i| (o[i] as i32 - new[i] as i32).abs()).sum::<i32>() < TOLERANCE);
+                            if !same {
+                                *old = Some(new);
+                                *ch = true;
+                                hist[bin(new)] += 1;
+                            }
+                        }
+                        hist
+                    })
+                })
+                .collect();
+            jobs.into_iter().map(|j| j.join().unwrap()).collect()
+        });
+        let mut hist = vec![0u32; 1 << 15];
+        for h in &hists {
+            hist.iter_mut().zip(h).for_each(|(a, b)| *a += b);
+        }
+        let (lut, colors) = palette(&hist);
+        if colors.is_empty() {
+            return None;
+        }
+        // 7;1: square pixels, and leave anything unmentioned as it was.
+        let mut out = format!("\x1bP7;1q\"1;1;{w};{}", self.h).into_bytes();
+        for (i, [r, g, b]) in colors.iter().enumerate() {
+            out.extend_from_slice(format!("#{i};2;{r};{g};{b}").as_bytes());
+        }
+        let parts: Vec<Vec<u8>> = std::thread::scope(|s| {
+            let jobs: Vec<_> = self
+                .shown
+                .chunks(rows * w)
+                .zip(changed.chunks(rows * w))
+                .map(|(shown, changed)| {
+                    let lut = &lut;
+                    s.spawn(move || {
+                        let (mut out, mut bits) = (vec![], vec![0u8; COLORS * w]);
+                        let mut cells = vec![None; w * 6];
+                        for (px, ch) in shown.chunks(w * 6).zip(changed.chunks(w * 6)) {
+                            for ((cell, p), ch) in cells.iter_mut().zip(px).zip(ch) {
+                                *cell = if *ch { p.map(|p| lut[bin(p)]) } else { None };
+                            }
+                            band(&cells[..px.len()], w, &mut bits, &mut out);
+                        }
+                        out
+                    })
+                })
+                .collect();
+            jobs.into_iter().map(|j| j.join().unwrap()).collect()
+        });
+        parts.iter().for_each(|p| out.extend_from_slice(p));
+        out.extend_from_slice(b"\x1b\\");
+        Some(out)
+    }
+}
+
+/// Something the host terminal told us.
+#[derive(Debug, PartialEq)]
+enum Input {
+    Key(Vec<u8>),
+    /// An answer to one of our questions, not something the user typed.
+    Reply(Vec<u8>),
+}
+
+/// Split host input into single keys. An unfinished escape sequence stays in `buf`.
+fn split(buf: &mut Vec<u8>) -> Vec<Input> {
+    let mut out = vec![];
+    let mut i = 0;
+    while i < buf.len() {
+        let rest = &buf[i..];
+        let n = match rest {
+            [0x1b, b'[', tail @ ..] => match tail.iter().position(|b| (0x40..=0x7e).contains(b)) {
+                Some(p) => p + 3,
+                None => break,
+            },
+            [0x1b, b'O', _, ..] => 3,
+            [0x1b, b, ..] if *b != 0x1b => 1 + utf8_len(*b),
+            [b, ..] => utf8_len(*b),
+            [] => break,
+        }
+        .min(rest.len());
+        let one = rest[..n].to_vec();
+        let reply = one.starts_with(b"\x1b[") && matches!(one[n - 1], b'n' | b'c' | b't');
+        out.push(if reply { Input::Reply(one) } else { Input::Key(one) });
+        i += n;
+    }
+    buf.drain(..i);
+    out
+}
+
+#[derive(Debug, PartialEq)]
+struct Mouse {
+    /// Where the pointer is, as a fraction of the screen.
+    at: [f32; 2],
+    click: bool,
+    wheel: i32,
+}
+
+/// Decode an SGR mouse report: ESC [ < button ; column ; row, then M for down or m for up.
+fn mouse(k: &[u8], (cols, rows): (u32, u32)) -> Option<Mouse> {
+    let (last, body) = k.strip_prefix(b"\x1b[<")?.split_last()?;
+    let mut n = std::str::from_utf8(body).ok()?.split(';').map(|n| n.parse::<u32>().ok());
+    let (b, x, y) = (n.next()??, n.next()??, n.next()??);
+    // Reports name a cell, so aim for the middle of it.
+    let at = [(x as f32 - 0.5) / cols as f32, (y as f32 - 0.5) / rows as f32];
+    // Bits 2 to 4 are shift, alt and ctrl. Bit 5 means the mouse merely moved.
+    let wheel = match b & !0b11100 {
+        64 => 3,
+        65 => -3,
+        _ => 0,
+    };
+    Some(Mouse { at, click: b & !0b11100 == 0 && *last == b'M', wheel })
+}
+
+fn utf8_len(b: u8) -> usize {
+    match b {
+        0xc0..=0xdf => 2,
+        0xe0..=0xef => 3,
+        0xf0..=0xf7 => 4,
+        _ => 1,
+    }
+}
+
+#[cfg(not(windows))]
+pub fn run(_: crate::Opts) -> Result<(), String> {
+    Err("--sixel only works on Windows so far".into())
+}
+
+#[cfg(windows)]
+pub use host::run;
+
+#[cfg(windows)]
+mod host {
+    use super::{mouse, split, Encoder, Input};
+    use crate::gpu::{Gpu, Offscreen, QUALITY};
+    use crate::sim::Action;
+    use crate::{default_quality, fps_joke, grid, Core, Opts, Ui};
+    use std::fs::File;
+    use std::io::Write;
+    use std::os::windows::io::AsRawHandle;
+    use std::sync::mpsc::{channel, Receiver};
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::System::Console::*;
+
+    const ENTER: &[u8] = b"\x1b[?1049h\x1b[?25l\x1b[?80h\x1b[?1003h\x1b[?1006h\x1b[2J";
+    const LEAVE: &[u8] = b"\x1b[?1006l\x1b[?1003l\x1b[?80l\x1b[?25h\x1b[?1049l";
+
+    /// The tab we live in. Puts everything back when dropped.
+    struct Host {
+        input: File,
+        output: File,
+        modes: (u32, u32),
+    }
+
+    impl Host {
+        fn open() -> Result<Self, String> {
+            let open = |n: &str| File::options().read(true).write(true).open(n).map_err(|e| format!("--sixel needs a terminal to live in ({n}: {e})"));
+            let (input, output) = (open("CONIN$")?, open("CONOUT$")?);
+            let mut modes = (0, 0);
+            unsafe {
+                if GetConsoleMode(input.as_raw_handle(), &mut modes.0) == 0 || GetConsoleMode(output.as_raw_handle(), &mut modes.1) == 0 {
+                    return Err("--sixel needs a terminal to live in".into());
+                }
+                SetConsoleMode(input.as_raw_handle(), ENABLE_VIRTUAL_TERMINAL_INPUT);
+                SetConsoleMode(output.as_raw_handle(), modes.1 | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING | DISABLE_NEWLINE_AUTO_RETURN);
+            }
+            Ok(Host { input, output, modes })
+        }
+
+        fn listen(&self) -> Result<Receiver<Input>, String> {
+            let (tx, rx) = channel();
+            let handle = self.input.try_clone().map_err(|e| e.to_string())?;
+            std::thread::spawn(move || {
+                let (mut units, mut buf) = ([0u16; 1024], vec![]);
+                let mut high = None;
+                loop {
+                    let mut n = 0;
+                    // ReadConsoleW rather than ReadFile, which mangles anything beyond ASCII.
+                    let ok = unsafe { ReadConsoleW(handle.as_raw_handle(), units.as_mut_ptr().cast(), units.len() as u32, &mut n, std::ptr::null()) };
+                    if ok == 0 || n == 0 {
+                        return;
+                    }
+                    // A surrogate pair can arrive in two reads.
+                    let mut text: Vec<u16> = high.take().into_iter().chain(units[..n as usize].iter().copied()).collect();
+                    if text.last().is_some_and(|u| (0xd800..0xdc00).contains(u)) {
+                        high = text.pop();
+                    }
+                    buf.extend_from_slice(String::from_utf16_lossy(&text).as_bytes());
+                    if split(&mut buf).into_iter().any(|i| tx.send(i).is_err()) {
+                        return;
+                    }
+                }
+            });
+            Ok(rx)
+        }
+
+        fn write(&mut self, b: &[u8]) -> Result<(), String> {
+            self.output.write_all(b).map_err(|e| e.to_string())
+        }
+
+        /// Columns and rows.
+        fn size(&self) -> (u32, u32) {
+            unsafe {
+                let mut i: CONSOLE_SCREEN_BUFFER_INFO = std::mem::zeroed();
+                GetConsoleScreenBufferInfo(self.output.as_raw_handle(), &mut i);
+                let r = i.srWindow;
+                ((r.Right - r.Left + 1).max(1) as u32, (r.Bottom - r.Top + 1).max(1) as u32)
+            }
+        }
+    }
+
+    impl Drop for Host {
+        fn drop(&mut self) {
+            let _ = self.write(LEAVE);
+            unsafe {
+                SetConsoleMode(self.input.as_raw_handle(), self.modes.0);
+                SetConsoleMode(self.output.as_raw_handle(), self.modes.1);
+            }
+        }
+    }
+
+    /// Wait for a reply ending in `end`, keeping anything typed meanwhile for later.
+    fn reply(rx: &Receiver<Input>, end: u8, keys: &mut Vec<Vec<u8>>, patience: Duration) -> Option<Vec<u8>> {
+        let until = Instant::now() + patience;
+        loop {
+            match rx.recv_timeout(until.saturating_duration_since(Instant::now())).ok()? {
+                Input::Reply(r) if r.last() == Some(&end) => return Some(r),
+                Input::Reply(_) => {}
+                Input::Key(k) => keys.push(k),
+            }
+        }
+    }
+
+    fn numbers(reply: &[u8]) -> Vec<u32> {
+        reply.split(|b| !b.is_ascii_digit()).filter_map(|n| std::str::from_utf8(n).ok()?.parse().ok()).collect()
+    }
+
+    fn press(core: &mut Core, mut k: Vec<u8>, size: (u32, u32)) {
+        if k.starts_with(b"\x1b[<") {
+            if let Some(m) = mouse(&k, size) {
+                core.sim.set_mouse(m.at);
+                if m.click {
+                    core.click();
+                }
+                if m.wheel != 0 {
+                    core.wheel(m.wheel);
+                }
+            }
+            return;
+        }
+        if let ([c], true) = (&k[..], core.sim.menu_open) {
+            if let Some(a) = core.sim.menu_letter(c.to_ascii_uppercase() as char) {
+                return core.act(a);
+            }
+        }
+        let ui = match &k[..] {
+            // Ctrl+Shift+Space belongs to Windows Terminal, and the rest of Ctrl+Shift does not
+            // survive the trip as plain escape codes. So: F1 for the menu, F2 instead of X.
+            b"\x1bOP" => return core.act(Action::Menu),
+            b"\x1bOQ" => return core.act(Action::Dismiss),
+            b"\x1b[A" => Ui::Up,
+            b"\x1b[B" => Ui::Down,
+            b"\x1b[C" => Ui::Right,
+            b"\x1b[D" => Ui::Left,
+            b"\r" => Ui::Enter,
+            b"\x1b" => Ui::Esc,
+            _ => Ui::Other,
+        };
+        if core.term.parser.screen().application_cursor() && matches!(k[..], [0x1b, b'[', b'A'..=b'D' | b'F' | b'H']) {
+            k[1] = b'O';
+        }
+        core.press(ui, &k);
+    }
+
+    pub fn run(o: Opts) -> Result<(), String> {
+        let mut host = Host::open()?;
+        let rx = host.listen()?;
+        let mut keys = vec![];
+        host.write(b"\x1b[16t\x1b[c")?;
+        // The size report, if there is one, comes before the attributes.
+        let (mut cell, mut sixel) = ((10, 20), false);
+        let until = Instant::now() + Duration::from_secs(2);
+        while let Ok(i) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            match i {
+                Input::Key(k) => keys.push(k),
+                Input::Reply(r) if r.ends_with(b"t") => {
+                    if let [6, h, w] = numbers(&r)[..] {
+                        cell = (w.max(1), h.max(1));
+                    }
+                }
+                Input::Reply(r) => {
+                    sixel = numbers(&r).iter().skip(1).any(|n| *n == 4);
+                    break;
+                }
+            }
+        }
+        if !sixel {
+            return Err("this terminal cannot show sixel images. Windows Terminal 1.22 or newer can.".into());
+        }
+
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        }))
+        .ok_or("no GPU found. A 5090 would help.")?;
+        let mut gpu = Gpu::new(&adapter, Offscreen::FORMAT)?;
+        let mut log = match std::env::var("TRTX_SIXEL_LOG") {
+            Ok(p) => Some(File::create(&p).map_err(|e| format!("{p}: {e}"))?),
+            Err(_) => None,
+        };
+        if let Some(l) = &mut log {
+            let _ = writeln!(l, "at_ms,render_ms,encode_ms,write_ms,ack_ms,bytes");
+        }
+
+        let mut size = host.size();
+        let (mut w, mut h) = (size.0 * cell.0, size.1 * cell.1);
+        let mut core = Core::new(&o, w, h)?;
+        core.quality = o.quality.unwrap_or_else(|| default_quality(&gpu.info));
+        core.sim.in_tab = true;
+        core.sim.popup("TTYRANNOSAURUS RTX", [0.2, 1.0, 0.35]);
+        let mut screen = Offscreen::new(&gpu, w, h);
+        let mut enc = Encoder::new(w as usize, h as usize);
+        host.write(ENTER)?;
+
+        let start = Instant::now();
+        let (mut last, mut fps, mut sent) = (Instant::now(), 30.0f32, 0);
+        while !core.term.exited() {
+            let dt = last.elapsed().as_secs_f32();
+            last = Instant::now();
+            fps += (1.0 / dt.max(1e-3) - fps) * 0.08;
+            for i in rx.try_iter() {
+                if let Input::Key(k) = i {
+                    keys.push(k);
+                }
+            }
+            keys.drain(..).for_each(|k| press(&mut core, k, size));
+            if host.size() != size {
+                size = host.size();
+                (w, h) = (size.0 * cell.0, size.1 * cell.1);
+                let (r, c) = grid(w, h, o.cell, core.lib.cell_w);
+                core.resize(r, c);
+                core.sim.earthquake(0.5);
+                screen = Offscreen::new(&gpu, w, h);
+                enc = Encoder::new(w as usize, h as usize);
+                host.write(b"\x1b[2J")?;
+            }
+            core.sim.hud = format!("{} {fps:.0} FPS SIXEL {} KB {}", QUALITY[core.quality].name, sent / 1024, fps_joke(fps));
+            core.sim.add_meta_hud();
+            core.tick(dt);
+
+            let t0 = Instant::now();
+            let inst = core.sim.instances(&mut core.lib);
+            let g = core.sim.globals(w, h);
+            gpu.render(&screen.view, w, h, core.quality, &core.lib, &inst, g);
+            let px = screen.read(&gpu);
+            let t1 = Instant::now();
+            let frame = enc.encode(&px);
+            let t2 = Instant::now();
+            if let Some(f) = frame {
+                sent = f.len();
+                // Synchronized output, so half a frame is never shown. The status request at the end
+                // is answered once the frame has been read, which keeps us from queueing up a backlog.
+                host.write(&[b"\x1b[?2026h\x1b[H", &f[..], b"\x1b[?2026l\x1b[5n"].concat())?;
+                let t3 = Instant::now();
+                reply(&rx, b'n', &mut keys, Duration::from_secs(2));
+                if let Some(l) = &mut log {
+                    let ms = |a: Instant, b: Instant| (b - a).as_secs_f32() * 1000.0;
+                    let _ = writeln!(l, "{:.0},{:.1},{:.1},{:.1},{:.1},{sent}", ms(start, t0), ms(t0, t1), ms(t1, t2), ms(t2, t3), ms(t3, Instant::now()));
+                }
+            }
+            std::thread::sleep(Duration::from_millis(16).saturating_sub(last.elapsed()));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Just enough of a sixel decoder to check our own homework.
+    fn draw(s: &[u8], w: usize, canvas: &mut [[u32; 3]]) {
+        let start = s.iter().position(|b| *b == b'q').unwrap() + 1;
+        let body = &s[start..s.len() - 2];
+        let (mut pal, mut cur, mut x, mut y, mut rep, mut i) = (vec![[0; 3]; 256], 0, 0, 0, 1, 0);
+        while i < body.len() {
+            let cmd = body[i];
+            i += 1;
+            let from = i;
+            if matches!(cmd, b'"' | b'#' | b'!') {
+                while i < body.len() && (body[i].is_ascii_digit() || body[i] == b';') {
+                    i += 1;
+                }
+            }
+            let args: Vec<usize> = std::str::from_utf8(&body[from..i]).unwrap().split(';').filter_map(|n| n.parse().ok()).collect();
+            match cmd {
+                b'"' => assert_eq!(args[2], w),
+                b'#' => {
+                    cur = args[0];
+                    if let [_, 2, r, g, b] = args[..] {
+                        pal[cur] = [r as u32, g as u32, b as u32];
+                    }
+                }
+                b'!' => rep = args[0],
+                b'$' => x = 0,
+                b'-' => (x, y) = (0, y + 6),
+                63..=126 => {
+                    for _ in 0..std::mem::replace(&mut rep, 1) {
+                        for bit in (0..6).filter(|b| (cmd - 63) >> b & 1 == 1) {
+                            canvas[(y + bit) * w + x] = pal[cur];
+                        }
+                        x += 1;
+                    }
+                }
+                _ => panic!("unexpected byte {cmd}"),
+            }
+        }
+    }
+
+    fn close(canvas: &[[u32; 3]], rgba: &[u8], limit: i32) {
+        for (i, (c, p)) in canvas.iter().zip(rgba.chunks(4)).enumerate() {
+            for a in 0..3 {
+                let (got, want) = (c[a] as i32 * 255 / 100, p[a] as i32);
+                assert!((got - want).abs() <= limit, "pixel {i}: got {got}, want {want}");
+            }
+        }
+    }
+
+    #[test]
+    fn frames_survive_the_trip() {
+        // Height is deliberately not a multiple of six.
+        let (w, h) = (64, 40);
+        let mut img: Vec<u8> = (0..w * h).flat_map(|i| [(i % w * 4) as u8, (i / w * 6) as u8, 40, 255]).collect();
+        let mut canvas = vec![[999; 3]; w * h];
+        let mut e = Encoder::new(w, h);
+        draw(&e.encode(&img).unwrap(), w, &mut canvas);
+        close(&canvas, &img, 24);
+        assert!(e.encode(&img).is_none(), "an unchanged frame must cost nothing");
+        // A small change is drawn over the old frame and leaves the rest alone.
+        img[(20 * w + 10) * 4..][..3].copy_from_slice(&[255, 255, 255]);
+        let patch = e.encode(&img).unwrap();
+        assert!(patch.len() < 100, "{} bytes for one pixel", patch.len());
+        draw(&patch, w, &mut canvas);
+        close(&canvas, &img, 24);
+    }
+
+    #[test]
+    fn mouse_reports_are_decoded() {
+        let at = [0.95, 0.5];
+        let read = |s: &str| mouse(s.as_bytes(), (10, 5));
+        assert_eq!(read("\x1b[<0;10;3M"), Some(Mouse { at, click: true, wheel: 0 }));
+        assert_eq!(read("\x1b[<16;10;3M"), Some(Mouse { at, click: true, wheel: 0 }), "ctrl held");
+        for quiet in ["\x1b[<0;10;3m", "\x1b[<32;10;3M", "\x1b[<35;10;3M", "\x1b[<2;10;3M"] {
+            assert_eq!(read(quiet), Some(Mouse { at, click: false, wheel: 0 }), "{quiet:?}");
+        }
+        assert_eq!(read("\x1b[<64;10;3M").unwrap().wheel, 3);
+        assert_eq!(read("\x1b[<65;10;3M").unwrap().wheel, -3);
+        assert_eq!(read("\x1b[<0;10M"), None);
+    }
+
+    #[test]
+    fn input_is_split_into_keys() {
+        let key = |b: &[u8]| Input::Key(b.to_vec());
+        let mut b = "a\r\x1b[A\x1b[0né\x1b[1;5".as_bytes().to_vec();
+        let got = split(&mut b);
+        assert_eq!(got, [key(b"a"), key(b"\r"), key(b"\x1b[A"), Input::Reply(b"\x1b[0n".to_vec()), key("é".as_bytes())]);
+        b.push(b'C');
+        assert_eq!(split(&mut b), [key(b"\x1b[1;5C")]);
+        assert_eq!(split(&mut b"\x1b".to_vec()), [key(b"\x1b")]);
+    }
+}

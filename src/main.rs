@@ -7,6 +7,8 @@ mod meta;
 mod music;
 mod resync;
 mod sim;
+mod sixel;
+mod tab;
 mod term;
 
 use audio::Audio;
@@ -38,6 +40,10 @@ usage: trtx [options] [-- shell args...]
   --cell <px>        character cell height in pixels (default 26)
   --save <file>      where to keep Amber and unlocks (default: your app data folder)
   --script <file>    render a scripted session without a window (see headless.rs)
+  --sixel            run inside this Windows Terminal tab instead of a window
+                     F1 opens the menu, F1 then a letter picks from it, F2 closes whatever is in the way
+  --install-tab      add TTYrannosaurus RTX to Windows Terminal's new tab menu
+  --uninstall-tab    remove it again
   --size <WxH>       frame size for --script (default 1280x720)
 
 keys: Ctrl+Shift+Space opens a menu of everything. Ctrl +/- resizes text. Ctrl+Shift plus:";
@@ -52,6 +58,7 @@ pub struct Opts {
     font: Option<String>,
     cell: f32,
     script: Option<String>,
+    sixel: bool,
     size: (u32, u32),
     shell: Vec<String>,
 }
@@ -67,6 +74,7 @@ fn parse_args() -> Result<Opts, String> {
         font: None,
         cell: 26.0,
         script: None,
+        sixel: false,
         size: (1280, 720),
         shell: vec![],
     };
@@ -97,6 +105,15 @@ fn parse_args() -> Result<Opts, String> {
             "--cell" => o.cell = val()?.parse().ok().filter(|c| (8.0..=200.0).contains(c)).ok_or("--cell expects 8-200")?,
             "--save" => o.save = Some(val()?),
             "--script" => o.script = Some(val()?),
+            "--sixel" => o.sixel = true,
+            "--install-tab" => {
+                println!("added to Windows Terminal: {}\nIf it is not in the new tab menu, restart Windows Terminal.", tab::install()?);
+                std::process::exit(0);
+            }
+            "--uninstall-tab" => {
+                println!("removed {}", tab::uninstall()?);
+                std::process::exit(0);
+            }
             "--size" => {
                 let v = val()?;
                 let p = v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
@@ -337,6 +354,16 @@ impl Core {
         }
     }
 
+    /// Scroll back, or press the arrow keys in full-screen apps.
+    pub fn wheel(&mut self, lines: i32) {
+        if self.term.parser.screen().alternate_screen() {
+            let key: &[u8] = if lines > 0 { b"\x1b[A" } else { b"\x1b[B" };
+            self.term.write(&key.repeat(lines.unsigned_abs() as usize));
+        } else {
+            self.set_scroll((self.scroll as i32 + lines).max(0) as usize);
+        }
+    }
+
     pub fn resize(&mut self, rows: u16, cols: u16) {
         if (rows, cols) != (self.term.rows, self.term.cols) {
             self.term.resize(rows, cols);
@@ -511,7 +538,7 @@ fn shortcut(code: KeyCode) -> Option<Action> {
 }
 
 fn blank() -> Opts {
-    Opts { quality: None, material: None, save: None, calm: false, mute: false, music: true, font: None, cell: 26.0, script: None, size: (1, 1), shell: vec![] }
+    Opts { quality: None, material: None, save: None, calm: false, mute: false, music: true, font: None, cell: 26.0, script: None, sixel: false, size: (1, 1), shell: vec![] }
 }
 
 /// Translate a key press into what terminals have agreed to pretend keys look like.
@@ -617,12 +644,7 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::PixelDelta(p) => (p.y / self.cell as f64) as i32,
                 };
                 if let Some(w) = &mut self.win {
-                    if w.core.term.parser.screen().alternate_screen() {
-                        let key: &[u8] = if lines > 0 { b"\x1b[A" } else { b"\x1b[B" };
-                        w.core.term.write(&key.repeat(lines.unsigned_abs() as usize));
-                    } else {
-                        w.core.set_scroll((w.core.scroll as i32 + lines).max(0) as usize);
-                    }
+                    w.core.wheel(lines);
                 }
             }
             WindowEvent::Resized(s) if s.width > 0 && s.height > 0 => {
@@ -658,6 +680,9 @@ fn run() -> Result<(), String> {
     let opts = parse_args()?;
     if opts.script.is_some() {
         return headless::run(opts);
+    }
+    if opts.sixel {
+        return sixel::run(opts);
     }
     let el = EventLoop::new().map_err(|e| e.to_string())?;
     el.set_control_flow(ControlFlow::Poll);
