@@ -2,9 +2,19 @@
 
 A terminal emulator where every character is a 3D object. It runs a real shell. It should not.
 
-    cargo run --release                      # PowerShell, quality judged by your GPU
-    cargo run --release -- --quality 4       # 5090 mode
-    cargo run --release -- -- cmd.exe        # some other shell
+## Getting it
+
+Windows 10 or 11. Download the zip from
+[Releases](https://github.com/Knight-Of-Rueful-Countenance/ttyrannosaurus-rtx/releases), unzip it somewhere it
+can stay, and run `trtx.exe`. It is not signed, so Windows may object: choose **More info**, then **Run anyway**.
+
+The shell is real. `rm` really deletes files. The meteor is extra.
+
+    trtx                      # PowerShell, quality judged by your GPU
+    trtx --quality 4          # 5090 mode
+    trtx -- cmd.exe           # some other shell
+
+Or build it with [Rust](https://rustup.rs): `cargo run --release`, with any options after `--`.
 
 `--help` lists every option.
 
@@ -72,3 +82,7 @@ With two windows open, the last one to save wins.
   a perfect player months.
 - No mouse reporting, text selection or IME input.
 - `--script file.txt` runs a windowless session and saves PNGs; commands are listed in `src/headless.rs`.
+
+## Licence
+
+[MIT](LICENSE). The zip also carries the licences of everything it is built from.

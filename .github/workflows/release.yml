@@ -1,0 +1,47 @@
+# Push a tag such as v0.0.65 and this tests, builds and leaves a DRAFT release to look over and publish.
+# Run it by hand from the Actions tab to get the zip without making a release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo test --locked
+
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: ./tools/package.ps1
+        shell: pwsh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-zip
+          path: target/dist/*.zip
+          if-no-files-found: error
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: [test, package]
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-zip
+          path: dist
+      - run: gh release create $env:GITHUB_REF_NAME (Get-ChildItem dist -Filter *.zip).FullName --draft --verify-tag --generate-notes --title "TTYrannosaurus RTX $env:GITHUB_REF_NAME"
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
