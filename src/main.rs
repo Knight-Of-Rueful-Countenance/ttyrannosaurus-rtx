@@ -355,6 +355,25 @@ impl Core {
         }
     }
 
+    /// Copy what is selected and let go of it, so that the next time means something else. False if nothing is.
+    pub fn copy_selected(&mut self) -> bool {
+        let some = self.selection.as_ref().is_some_and(|s| !s.text.is_empty());
+        if some {
+            self.act(Action::Copy);
+            self.selection = None;
+        }
+        some
+    }
+
+    /// Copies if there is something to copy, and pastes otherwise. Two fingers on a touchpad.
+    pub fn right_click(&mut self) {
+        self.dragging = false;
+        // Not over a menu or a button, where nobody expects to be typing.
+        if !self.sim.wants_click() && !self.copy_selected() {
+            self.act(Action::Paste);
+        }
+    }
+
     pub fn mouse_up(&mut self) {
         self.dragging = false;
     }
@@ -759,6 +778,11 @@ impl ApplicationHandler for App {
                         ElementState::Pressed => w.core.mouse_down(),
                         ElementState::Released => w.core.mouse_up(),
                     }
+                }
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => {
+                if let Some(w) = &mut self.win {
+                    w.core.right_click();
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {

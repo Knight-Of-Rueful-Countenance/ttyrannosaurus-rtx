@@ -267,6 +267,8 @@ struct Mouse {
     /// Where the pointer is, as a fraction of the screen.
     at: [f32; 2],
     left: Left,
+    /// The right button just went down.
+    right: bool,
     wheel: i32,
 }
 
@@ -288,7 +290,7 @@ fn mouse(k: &[u8], (cols, rows): (u32, u32)) -> Option<Mouse> {
         (32, b'M') => Left::Held,
         _ => Left::Up,
     };
-    Some(Mouse { at, left, wheel })
+    Some(Mouse { at, left, right: b & !0b11100 == 2 && *last == b'M', wheel })
 }
 
 /// Row and column from a cursor position report. They look like F3 with a modifier, so they are not
@@ -558,6 +560,9 @@ mod host {
                     core.wheel(m.wheel);
                     return core.mouse_moved();
                 }
+                if m.right {
+                    return core.right_click();
+                }
                 match m.left {
                     Left::Pressed => core.mouse_down(),
                     Left::Held => core.mouse_moved(),
@@ -574,6 +579,11 @@ mod host {
             if let Some(a) = core.sim.menu_letter(c.to_ascii_uppercase() as char) {
                 return core.act(a);
             }
+        }
+        // Ctrl+Shift+C arrives as a plain Ctrl+C. With text selected, take either to mean copy, and
+        // let go of the text so that the next one interrupts as usual.
+        if k == b"\x03" && core.copy_selected() {
+            return;
         }
         let ui = match &k[..] {
             // Ctrl+Shift+Space belongs to Windows Terminal, and the rest of Ctrl+Shift does not
@@ -792,11 +802,12 @@ mod tests {
     fn mouse_reports_are_decoded() {
         let at = [0.95, 0.5];
         let read = |s: &str| mouse(s.as_bytes(), (10, 5));
-        assert_eq!(read("\x1b[<0;10;3M"), Some(Mouse { at, left: Left::Pressed, wheel: 0 }));
-        assert_eq!(read("\x1b[<32;10;3M"), Some(Mouse { at, left: Left::Held, wheel: 0 }));
-        assert_eq!(read("\x1b[<16;10;3M"), Some(Mouse { at, left: Left::Pressed, wheel: 0 }), "ctrl held");
-        for quiet in ["\x1b[<0;10;3m", "\x1b[<35;10;3M", "\x1b[<2;10;3M"] {
-            assert_eq!(read(quiet), Some(Mouse { at, left: Left::Up, wheel: 0 }), "{quiet:?}");
+        assert_eq!(read("\x1b[<0;10;3M"), Some(Mouse { at, left: Left::Pressed, right: false, wheel: 0 }));
+        assert_eq!(read("\x1b[<32;10;3M"), Some(Mouse { at, left: Left::Held, right: false, wheel: 0 }));
+        assert_eq!(read("\x1b[<2;10;3M"), Some(Mouse { at, left: Left::Up, right: true, wheel: 0 }));
+        assert_eq!(read("\x1b[<16;10;3M"), Some(Mouse { at, left: Left::Pressed, right: false, wheel: 0 }), "ctrl held");
+        for quiet in ["\x1b[<0;10;3m", "\x1b[<35;10;3M", "\x1b[<2;10;3m", "\x1b[<34;10;3M"] {
+            assert_eq!(read(quiet), Some(Mouse { at, left: Left::Up, right: false, wheel: 0 }), "{quiet:?}");
         }
         assert_eq!(read("\x1b[<64;10;3M").unwrap().wheel, 3);
         assert_eq!(read("\x1b[<65;10;3M").unwrap().wheel, -3);
