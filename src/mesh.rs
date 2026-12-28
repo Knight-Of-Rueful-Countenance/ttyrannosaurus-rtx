@@ -63,6 +63,12 @@ const REX_ART: [&str; 17] = [
     "...##...##......",
 ];
 
+/// Fonts to fall back on where Windows' own are missing. Linux distros all keep theirs somewhere else.
+#[cfg(not(windows))]
+const MONO: &[u8] = include_bytes!("../assets/fonts/DejaVuSansMono-Bold.ttf");
+#[cfg(not(windows))]
+const COMIC: &[u8] = include_bytes!("../assets/fonts/ComicNeue-Bold.ttf");
+
 impl Library {
     pub fn new(font: Option<&str>) -> Result<Self, String> {
         let win = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
@@ -70,16 +76,10 @@ impl Library {
         for f in ["consolab.ttf", "consola.ttf", "lucon.ttf", "seguisym.ttf", "seguiemj.ttf"] {
             names.push(format!("{win}\\Fonts\\{f}"));
         }
-        for f in [
-            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
-            "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf",
-            "/System/Library/Fonts/Menlo.ttc",
-        ] {
-            names.push(f.into());
-        }
-        let fonts: Vec<Vec<u8>> = names
-            .iter()
-            .filter_map(|n| std::fs::read(n).ok())
+        let found = names.iter().filter_map(|n| std::fs::read(n).ok());
+        #[cfg(not(windows))]
+        let found = found.chain([MONO.to_vec()]);
+        let fonts: Vec<Vec<u8>> = found
             .filter(|d| ttf_parser::Face::parse(d, 0).is_ok())
             .collect();
         let first = fonts.first().ok_or("no usable font found; pass --font path.ttf")?;
@@ -89,13 +89,16 @@ impl Library {
             .glyph_index('M')
             .and_then(|g| face.glyph_hor_advance(g))
             .unwrap_or(face.units_per_em() / 2) as f32;
+        let comic_font = ["comicbd.ttf", "comic.ttf"].iter().find_map(|f| std::fs::read(format!("{win}\\Fonts\\{f}")).ok());
+        #[cfg(not(windows))]
+        let comic_font = comic_font.or_else(|| Some(COMIC.to_vec()));
         let mut lib = Library {
             cell_w: adv / line,
             scale_ref: face.units_per_em() as f32 / line,
             mid: (face.ascender() as f32 + face.descender() as f32) / 2.0 / line,
             fonts,
             by_char: HashMap::new(),
-            comic_font: ["comicbd.ttf", "comic.ttf"].iter().find_map(|f| std::fs::read(format!("{win}\\Fonts\\{f}")).ok()),
+            comic_font,
             comic: false,
             meshes: vec![],
             verts: vec![],

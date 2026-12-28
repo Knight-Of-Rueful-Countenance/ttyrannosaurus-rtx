@@ -24,6 +24,13 @@ cpal = "0.15"
 arboard = { version = "3", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Without this, the clipboard only reaches X11 programs.
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_Security", "Win32_System_SystemInformation", "Win32_UI_WindowsAndMessaging"] }
 

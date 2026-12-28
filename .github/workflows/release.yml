@@ -1,5 +1,5 @@
 # Push a tag such as v0.0.65 and this tests, builds and leaves a DRAFT release to look over and publish.
-# Run it by hand from the Actions tab to get the zip without making a release.
+# Run it by hand from the Actions tab to get the downloads without making a release.
 name: Release
 
 on:
@@ -29,9 +29,23 @@ jobs:
           path: target/dist/*.zip
           if-no-files-found: error
 
+  # The oldest Ubuntu on offer, because the program needs a glibc at least as new as the builder's.
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - run: cargo test --locked
+      - run: bash tools/package.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-tar
+          path: target/dist/*.tar.gz
+          if-no-files-found: error
+
   draft:
     if: github.ref_type == 'tag'
-    needs: [test, package]
+    needs: [test, package, linux]
     runs-on: windows-latest
     permissions:
       contents: write
@@ -39,9 +53,9 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: windows-zip
           path: dist
-      - run: gh release create $env:GITHUB_REF_NAME (Get-ChildItem dist -Filter *.zip).FullName --draft --verify-tag --generate-notes --title "TTYrannosaurus RTX $env:GITHUB_REF_NAME"
+          merge-multiple: true
+      - run: gh release create $env:GITHUB_REF_NAME (Get-ChildItem dist -File).FullName --draft --verify-tag --generate-notes --title "TTYrannosaurus RTX $env:GITHUB_REF_NAME"
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

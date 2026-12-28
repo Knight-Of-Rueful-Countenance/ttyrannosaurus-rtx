@@ -306,10 +306,12 @@ fn now() -> (i64, f64) {
 }
 #[cfg(not(windows))]
 fn now() -> (i64, f64) {
-    let s = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    (s / 86400, (s % 86400) as f64 / 86400.0)
+    let s = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let mut t: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&(s as libc::time_t), &mut t) };
+    let secs = t.tm_hour as f64 * 3600.0 + t.tm_min as f64 * 60.0 + t.tm_sec as f64;
+    (civil(t.tm_year as i64 + 1900, t.tm_mon as i64 + 1, t.tm_mday as i64), secs / 86400.0)
 }
-#[cfg_attr(not(windows), allow(dead_code))]
 fn civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let (era, doy) = (y.div_euclid(400), (153 * ((m + 9) % 12) + 2) / 5 + d - 1);

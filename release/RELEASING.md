@@ -4,6 +4,7 @@
 
 - [ ] Make the GitHub repo public. While it is private, nobody else can see its releases or the README's download link.
 - [ ] Try the zip on a PC with a real graphics card, and on one without Rust or Visual Studio.
+- [ ] Try the Linux archive on a real Linux PC with a graphics card (copy, paste, sound, resizing, closing).
 - [ ] Record a trailer and a GIF. Put the GIF at the top of the README.
 - [ ] Make the itch.io page (below).
 
@@ -11,16 +12,17 @@
 
 1. Raise `version` in `Cargo.toml` and run `cargo test`, which updates `Cargo.lock` too. Commit and push.
 2. Check the zip: `powershell -ExecutionPolicy Bypass -File tools\package.ps1`. It lands in `target\dist`.
+   For Linux, run `bash tools/package.sh` on Linux or in WSL.
 3. Tag it with the same version and push the tag: `git tag v0.0.65`, then `git push origin v0.0.65`.
-4. GitHub Actions tests, builds and leaves a **draft** release. Download its zip, play it, then publish.
-5. Upload that same zip to itch.io and write a short devlog.
+4. GitHub Actions tests, builds and leaves a **draft** release. Download its zip and `.tar.gz`, play them, then publish.
+5. Upload those same files to itch.io and write a short devlog.
 
 ## The itch.io page
 
 | Setting | Value |
 |---|---|
 | Kind of project | Downloadable |
-| Upload | The zip from the GitHub release, ticked as Windows |
+| Upload | The zip from the GitHub release, ticked as Windows, and the `.tar.gz`, ticked as Linux |
 | Tagline | A real terminal where every letter is a 3D object and the cursor is a dinosaur |
 | Price | To decide: no payments, or free with donations |
 | Generative AI | Yes for code. Music and sound come from that code |

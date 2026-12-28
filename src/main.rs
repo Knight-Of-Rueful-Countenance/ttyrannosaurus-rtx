@@ -42,7 +42,7 @@ usage: trtx [options] [-- shell args...]
   --cell <px>        character cell height in pixels (default 26)
   --save <file>      where to keep Amber and unlocks (default: your app data folder)
   --script <file>    render a scripted session without a window (see headless.rs)
-  --sixel            run inside this Windows Terminal tab instead of a window
+  --sixel            run inside this Windows Terminal tab instead of a window (Windows only)
                      F1 opens the menu, F1 then a letter picks from it, F2 closes whatever is in the way
   --install-tab      add TTYrannosaurus RTX to Windows Terminal's new tab menu
   --uninstall-tab    remove it again
@@ -137,6 +137,15 @@ pub struct Core {
     pub scroll: usize,
     pub quality: usize,
     dirty: bool,
+    /// Kept open once used: on Linux, copied text disappears with the program's clipboard handle.
+    clipboard: Option<arboard::Clipboard>,
+}
+
+fn clipboard(c: &mut Option<arboard::Clipboard>) -> Option<&mut arboard::Clipboard> {
+    if c.is_none() {
+        *c = arboard::Clipboard::new().ok();
+    }
+    c.as_mut()
 }
 
 /// What a key press means to an open menu.
@@ -172,7 +181,7 @@ impl Core {
         }
         sim.calm = o.calm;
         let audio = if o.script.is_some() { Audio::silent() } else { Audio::new(o.mute, o.music) };
-        Ok(Core { term: Term::spawn(&o.shell, rows, cols)?, sim, lib, audio, scroll: 0, quality: 0, dirty: true })
+        Ok(Core { term: Term::spawn(&o.shell, rows, cols)?, sim, lib, audio, scroll: 0, quality: 0, dirty: true, clipboard: None })
     }
 
     /// Line under the cursor, i.e. what is about to be executed.
@@ -265,12 +274,12 @@ impl Core {
             }
             Action::Copy => {
                 let text = self.term.parser.screen().contents();
-                if arboard::Clipboard::new().and_then(|mut c| c.set_text(text)).is_ok() {
+                if clipboard(&mut self.clipboard).is_some_and(|c| c.set_text(text).is_ok()) {
                     sim.popup("COPIED", white);
                 }
             }
             Action::Paste => {
-                if let Ok(t) = arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+                if let Some(t) = clipboard(&mut self.clipboard).and_then(|c| c.get_text().ok()) {
                     self.paste(&t);
                 }
             }
@@ -665,6 +674,11 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => self.draw(),
             _ => {}
         }
+    }
+
+    /// Let go of the window while its display connection is still open. Wayland crashes otherwise.
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.win = None;
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {

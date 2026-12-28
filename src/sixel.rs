@@ -3,6 +3,7 @@
 //! `trtx --sixel` renders without a window and prints every frame to the host terminal as a sixel
 //! image. Windows only, needs Windows Terminal 1.22 or newer.
 //! Set TRTX_SIXEL_LOG=<file> to get per-frame timings as CSV.
+#![cfg_attr(not(windows), allow(dead_code))]
 
 /// Pixels that moved less than this (summed over RGB) since they were last sent are not resent.
 const TOLERANCE: i32 = 12;

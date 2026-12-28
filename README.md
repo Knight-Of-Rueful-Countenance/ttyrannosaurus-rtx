@@ -4,17 +4,21 @@ A terminal emulator where every character is a 3D object. It runs a real shell. 
 
 ## Getting it
 
-Windows 10 or 11. Download the zip from
+**Windows 10 or 11:** download the zip from
 [Releases](https://github.com/Knight-Of-Rueful-Countenance/ttyrannosaurus-rtx/releases), unzip it somewhere it
 can stay, and run `trtx.exe`. It is not signed, so Windows may object: choose **More info**, then **Run anyway**.
 
+**Linux (beta, 64-bit PC):** download the `.tar.gz` from the same page, unpack it and run `./trtx`. It works on X11 and
+Wayland and needs a Vulkan or OpenGL driver. The Windows Terminal parts below are Windows only.
+
 The shell is real. `rm` really deletes files. The meteor is extra.
 
-    trtx                      # PowerShell, quality judged by your GPU
+    trtx                      # PowerShell (your own shell on Linux), quality judged by your GPU
     trtx --quality 4          # 5090 mode
     trtx -- cmd.exe           # some other shell
 
 Or build it with [Rust](https://rustup.rs): `cargo run --release`, with any options after `--`.
+On Linux that also needs a C compiler, `pkg-config` and the ALSA headers (`libasound2-dev` or `alsa-lib-devel`).
 
 `--help` lists every option.
 
@@ -80,7 +84,8 @@ All of it is decoration: effects react to what is on screen and never change wha
   full-screen apps. Typing still reaches the shell while one is open.
 - Calm mode hides all of it.
 
-Progress lives in `%APPDATA%\TTYrannosaurusRTX\save.txt`: counters and unlocks, never commands.
+Progress lives in `%APPDATA%\TTYrannosaurusRTX\save.txt`, or `~/.local/share/TTYrannosaurusRTX/save.txt` on Linux:
+counters and unlocks, never commands.
 The dinosaur's day counts are in there too.
 With two windows open, the last one to save wins.
 
@@ -97,4 +102,5 @@ With two windows open, the last one to save wins.
 
 ## Licence
 
-[MIT](LICENSE). The zip also carries the licences of everything it is built from.
+[MIT](LICENSE). The downloads also carry the licences of everything they are built from. The Linux version
+includes the fonts DejaVu Sans Mono and Comic Neue; their licences are in `assets/fonts`.
