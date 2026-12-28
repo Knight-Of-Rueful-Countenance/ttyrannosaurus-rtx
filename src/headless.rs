@@ -46,7 +46,7 @@ pub fn run(o: Opts) -> Result<(), String> {
     }
     fn draw(core: &mut Core, gpu: &mut Gpu, view: &wgpu::TextureView, w: u32, h: u32) {
         let q = core.quality;
-        core.sim.hud = format!("{} -- FPS (HEADLESS)", QUALITY[q].name);
+        core.sim.hud = QUALITY[q].name.into();
         core.sim.add_meta_hud();
         let inst = core.sim.instances(&mut core.lib);
         let g = core.sim.globals(w, h);

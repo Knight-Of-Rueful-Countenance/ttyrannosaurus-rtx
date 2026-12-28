@@ -39,4 +39,4 @@ The cover, banner and background are in `release/art`. The game draws them itsel
 Sizes: cover 630x500, banner 2560x720, background 3840x2160 (use `--quality 0` for that one, it is only sky).
 The background was then saved as a JPEG, because the PNG is 6 MB. Its settings: repeat none, align centre, fixed.
 
-Still needed: about 8 screenshots at 1280x720, also with `--script`.
+The screenshots are in `release/screenshots`, 1280x720, numbered in the order to upload them. They were taken with `--script` and a made-up save file.

@@ -59,7 +59,9 @@ impl Sim {
             self.offers.left = COUNTDOWN;
             self.offers.loops += 1;
         }
-        let busy = self.calm || self.alt || self.panel_open() || self.reveal.is_some() || self.idle < OFFER_LULL;
+        // Even the starter pack knows not to talk over a legendary.
+        let show = self.reveal.is_some() || self.popup.is_some() || self.hole > 0.0 || self.disco > 0.0;
+        let busy = self.calm || self.alt || self.panel_open() || show || self.idle < OFFER_LULL;
         if let Some(t) = &mut self.offers.pack_in {
             *t -= dt;
             if *t < 0.0 && !busy {
@@ -198,6 +200,10 @@ mod tests {
         (0..100).for_each(|_| s.step_offers(0.1));
         assert!(!s.is_open(Panel::Pack), "not while typing");
         s.idle = 2.0;
+        s.hole = 1.0;
+        s.step_offers(0.1);
+        assert!(!s.is_open(Panel::Pack), "not over the good bit");
+        s.hole = 0.0;
         s.step_offers(0.1);
         assert!(s.is_open(Panel::Pack));
         s.close_opened();
