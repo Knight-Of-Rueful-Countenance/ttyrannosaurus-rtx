@@ -6,6 +6,8 @@ A terminal emulator where every character is a 3D object. It runs a real shell. 
 
 ## Getting it
 
+It is free, here or on [itch.io](https://lost-donkey-games.itch.io/ttyrannosaurus-rtx), which has the trailer and comments.
+
 **Windows 10 or 11:** download the zip from
 [Releases](https://github.com/Knight-Of-Rueful-Countenance/ttyrannosaurus-rtx/releases), unzip it somewhere it
 can stay, and run `trtx.exe`. It is not signed, so Windows may object: choose **More info**, then **Run anyway**.
