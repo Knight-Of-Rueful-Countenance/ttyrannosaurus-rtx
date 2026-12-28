@@ -45,7 +45,7 @@ const fn entry(action: Action, key: char, name: &'static str, about: &'static st
 
 /// Menu order: useful things first, then the rest.
 pub const ACTIONS: [Entry; 21] = [
-    entry(Action::Copy, 'C', "COPY SCREEN", "THE WHOLE SCREEN. SELECTING TEXT IS FOR LESSER TERMINALS", true),
+    entry(Action::Copy, 'C', "COPY", "WHATEVER YOU DRAGGED OVER, OR THE LOT IF YOU CAN'T DECIDE", true),
     entry(Action::Paste, 'V', "PASTE", "FROM THE CLIPBOARD, INTO THE SHELL", true),
     entry(Action::Calm, 'A', "CALM MODE", "HIDES ALL OF THIS. FOR MEETINGS", true),
     entry(Action::Sound, 'S', "SOUND ON/OFF", "EVERYTHING AUDIBLE", true),
@@ -101,7 +101,7 @@ pub enum Hint {
 }
 const HINTS: [&str; 5] = [
     "YOU CAN AFFORD AN EGG. CTRL+SHIFT+G",
-    "CTRL+SHIFT+C COPIES THE WHOLE SCREEN",
+    "DRAG TO SELECT, THEN CTRL+SHIFT+C. WE HATE IT TOO.",
     "THREE ERRORS IN A ROW. CTRL+SHIFT+A FOR CALM MODE. NO JUDGEMENT.",
     "RUNNING SLOW? CTRL+SHIFT+Q CHANGES THE QUALITY",
     "YOU OWN SEVERAL THINGS. CTRL+SHIFT+I TO CHOOSE WHAT TO WEAR",

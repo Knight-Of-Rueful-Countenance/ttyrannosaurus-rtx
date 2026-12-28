@@ -8,6 +8,7 @@ START     Unzip the folder somewhere it can stay, then run trtx.exe.
 WARNING   The shell is real. rm really deletes files. The meteor is extra.
 
 HELP      Ctrl+Shift+Space opens a menu of everything.
+          Drag to select text. Ctrl+Shift+C copies, Ctrl+Shift+V pastes.
           Ctrl+Shift+Q changes graphics quality if it is slow.
           Ctrl+Shift+S mutes the orchestra.
           Ctrl+Shift+A is calm mode, for when you have work to do.

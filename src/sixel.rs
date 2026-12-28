@@ -255,10 +255,18 @@ fn split(buf: &mut Vec<u8>) -> Vec<Input> {
 }
 
 #[derive(Debug, PartialEq)]
+enum Left {
+    Pressed,
+    /// Still down, on the move.
+    Held,
+    Up,
+}
+
+#[derive(Debug, PartialEq)]
 struct Mouse {
     /// Where the pointer is, as a fraction of the screen.
     at: [f32; 2],
-    click: bool,
+    left: Left,
     wheel: i32,
 }
 
@@ -275,7 +283,12 @@ fn mouse(k: &[u8], (cols, rows): (u32, u32)) -> Option<Mouse> {
         65 => -3,
         _ => 0,
     };
-    Some(Mouse { at, click: b & !0b11100 == 0 && *last == b'M', wheel })
+    let left = match (b & !0b11100, last) {
+        (0, b'M') => Left::Pressed,
+        (32, b'M') => Left::Held,
+        _ => Left::Up,
+    };
+    Some(Mouse { at, left, wheel })
 }
 
 /// Row and column from a cursor position report. They look like F3 with a modifier, so they are not
@@ -488,7 +501,7 @@ mod tty {
 }
 
 mod host {
-    use super::{mouse, position, tty::Host, Encoder, Input, ENTER};
+    use super::{mouse, position, tty::Host, Encoder, Input, Left, ENTER};
     use crate::gpu::{Gpu, Offscreen, QUALITY};
     use crate::sim::Action;
     use crate::{default_quality, fps_joke, grid, Core, Opts, Ui};
@@ -541,11 +554,18 @@ mod host {
         if k.starts_with(b"\x1b[<") {
             if let Some(m) = mouse(&k, size) {
                 core.sim.set_mouse(m.at);
-                if m.click {
-                    core.click();
-                }
                 if m.wheel != 0 {
                     core.wheel(m.wheel);
+                    return core.mouse_moved();
+                }
+                match m.left {
+                    Left::Pressed => core.mouse_down(),
+                    Left::Held => core.mouse_moved(),
+                    // The button can come up outside the window, where nobody tells us.
+                    Left::Up => {
+                        core.mouse_moved();
+                        core.mouse_up();
+                    }
                 }
             }
             return;
@@ -772,10 +792,11 @@ mod tests {
     fn mouse_reports_are_decoded() {
         let at = [0.95, 0.5];
         let read = |s: &str| mouse(s.as_bytes(), (10, 5));
-        assert_eq!(read("\x1b[<0;10;3M"), Some(Mouse { at, click: true, wheel: 0 }));
-        assert_eq!(read("\x1b[<16;10;3M"), Some(Mouse { at, click: true, wheel: 0 }), "ctrl held");
-        for quiet in ["\x1b[<0;10;3m", "\x1b[<32;10;3M", "\x1b[<35;10;3M", "\x1b[<2;10;3M"] {
-            assert_eq!(read(quiet), Some(Mouse { at, click: false, wheel: 0 }), "{quiet:?}");
+        assert_eq!(read("\x1b[<0;10;3M"), Some(Mouse { at, left: Left::Pressed, wheel: 0 }));
+        assert_eq!(read("\x1b[<32;10;3M"), Some(Mouse { at, left: Left::Held, wheel: 0 }));
+        assert_eq!(read("\x1b[<16;10;3M"), Some(Mouse { at, left: Left::Pressed, wheel: 0 }), "ctrl held");
+        for quiet in ["\x1b[<0;10;3m", "\x1b[<35;10;3M", "\x1b[<2;10;3M"] {
+            assert_eq!(read(quiet), Some(Mouse { at, left: Left::Up, wheel: 0 }), "{quiet:?}");
         }
         assert_eq!(read("\x1b[<64;10;3M").unwrap().wheel, 3);
         assert_eq!(read("\x1b[<65;10;3M").unwrap().wheel, -3);

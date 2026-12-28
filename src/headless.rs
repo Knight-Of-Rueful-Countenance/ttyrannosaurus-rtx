@@ -10,6 +10,8 @@
 //!   neglect <days>   give the dinosaur something to bring up at the next pause
 //!   league <0-5> / weekxp <n>   set the leaderboard up
 //!   mouse <u> <v> / click <u> <v>   in 0-1 window coordinates
+//!   press <u> <v> / release   the same click in two halves, to drag with mouse in between
+//!   selected <text>  fail unless exactly this is selected, with \n between lines
 //!   shot <file.png>  save a frame
 //!   art <cover|banner|background> <file.png>   store page art, sized by --size
 //!   wear <SHOP ITEM NAME>   own and use something from the shop
@@ -174,13 +176,24 @@ pub fn run(o: Opts) -> Result<(), String> {
                 core.sim.meta.equip(i);
                 core.sim.material = core.sim.meta.material;
             }
-            "mouse" | "click" => {
+            "release" => core.mouse_up(),
+            "selected" => {
+                let s = core.selection.as_ref().map_or(String::new(), |s| s.text.replace('\n', "\\n"));
+                if s != arg {
+                    return Err(format!("line {}: expected {arg:?} to be selected, not {s:?}", no + 1));
+                }
+            }
+            "mouse" | "click" | "press" => {
                 let (x, y) = arg.split_once(' ').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))).ok_or_else(bad)?;
                 // Refresh the camera so the click lands where the last frame showed it.
                 core.sim.globals(w, h);
                 core.sim.set_mouse([x, y]);
+                core.mouse_moved();
+                if cmd != "mouse" {
+                    core.mouse_down();
+                }
                 if cmd == "click" {
-                    core.click();
+                    core.mouse_up();
                 }
             }
             "calm" => core.sim.toggle_calm(),

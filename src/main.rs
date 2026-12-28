@@ -8,6 +8,7 @@ mod mesh;
 mod meta;
 mod music;
 mod resync;
+mod select;
 mod sim;
 mod sixel;
 mod tab;
@@ -17,6 +18,7 @@ use audio::Audio;
 use gpu::{Gpu, QUALITY};
 use mesh::Library;
 use meta::Meta;
+use select::Selection;
 use sim::{Action, Hint, Panel, Sim, ACTIONS, MATERIALS};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -142,6 +144,11 @@ pub struct Core {
     prompt: Option<String>,
     /// Kept open once used: on Linux, copied text disappears with the program's clipboard handle.
     clipboard: Option<arboard::Clipboard>,
+    pub selection: Option<Selection>,
+    /// The mouse button is down, and choosing text.
+    dragging: bool,
+    /// When and where the mouse last went down, and how many times in a row.
+    clicked: Option<(Instant, (i32, u16), u32)>,
 }
 
 /// The command on a line, without the prompt.
@@ -193,7 +200,7 @@ impl Core {
         }
         sim.calm = o.calm;
         let audio = if o.script.is_some() { Audio::silent() } else { Audio::new(o.mute, o.music) };
-        Ok(Core { term: Term::spawn(&o.shell, rows, cols)?, sim, lib, audio, scroll: 0, quality: 0, dirty: true, prompt: None, clipboard: None })
+        Ok(Core { term: Term::spawn(&o.shell, rows, cols)?, sim, lib, audio, scroll: 0, quality: 0, dirty: true, prompt: None, clipboard: None, selection: None, dragging: false, clicked: None })
     }
 
     /// Line under the cursor, i.e. what is about to be executed, and the part of it before the cursor.
@@ -294,9 +301,11 @@ impl Core {
                 sim.popup(n, white);
             }
             Action::Copy => {
-                let text = self.term.parser.screen().contents();
+                let some = self.selection.as_ref().map(|s| s.text.clone()).filter(|t| !t.is_empty());
+                let said = if some.is_some() { "COPIED" } else { "COPIED THE LOT" };
+                let text = some.unwrap_or_else(|| self.term.parser.screen().contents());
                 if clipboard(&mut self.clipboard).is_some_and(|c| c.set_text(text).is_ok()) {
-                    sim.popup("COPIED", white);
+                    sim.popup(said, white);
                 }
             }
             Action::Paste => {
@@ -307,10 +316,47 @@ impl Core {
         }
     }
 
-    pub fn click(&mut self) {
-        if let Some(a) = self.sim.click(&self.audio) {
-            self.act(a);
+    /// The left button went down: on something that wants to be clicked, or else on the text.
+    /// Two clicks choose a word, three a line.
+    pub fn mouse_down(&mut self) {
+        self.dragging = false;
+        if self.sim.wants_click() {
+            if let Some(a) = self.sim.click(&self.audio) {
+                self.act(a);
+            }
+            return;
         }
+        let s = self.term.parser.screen_mut();
+        let (row, col) = self.sim.pointed();
+        let (row, cell) = (row - s.scrollback() as i32, (col as u16).min(self.term.cols - 1));
+        let again = self.clicked.filter(|(t, at, _)| t.elapsed() < Duration::from_millis(400) && *at == (row, cell));
+        let n = again.map_or(1, |(_, _, n)| n % 3 + 1);
+        self.clicked = Some((Instant::now(), (row, cell), n));
+        self.selection = match n {
+            1 => {
+                self.dragging = true;
+                let at = (row, col.round() as u16);
+                Some((at, at))
+            }
+            2 => select::word(s, row, cell),
+            _ => Some(((row, 0), (row, self.term.cols))),
+        }
+        .map(|(a, b)| Selection::new(s, a, b));
+    }
+
+    pub fn mouse_moved(&mut self) {
+        if let (true, Some(x)) = (self.dragging, &self.selection) {
+            let s = self.term.parser.screen_mut();
+            let (row, col) = self.sim.pointed();
+            let to = (row - s.scrollback() as i32, col.round() as u16);
+            if to != x.to {
+                self.selection = Some(Selection::new(s, x.from, to));
+            }
+        }
+    }
+
+    pub fn mouse_up(&mut self) {
+        self.dragging = false;
     }
 
     /// A key press: an open menu gets first refusal, everything else goes to the shell.
@@ -357,6 +403,7 @@ impl Core {
     /// Send bytes typed by the user to the shell, with appropriate ceremony.
     pub fn send(&mut self, bytes: &[u8]) {
         self.set_scroll(0);
+        self.selection = None;
         match bytes {
             b"\r" => {
                 let prompt = self.prompt.take();
@@ -386,6 +433,7 @@ impl Core {
             t = format!("\x1b[200~{}\x1b[201~", t.replace('\x1b', ""));
         }
         self.set_scroll(0);
+        self.selection = None;
         self.note_prompt();
         self.term.write(t.as_bytes());
     }
@@ -414,12 +462,23 @@ impl Core {
     pub fn resize(&mut self, rows: u16, cols: u16) {
         if (rows, cols) != (self.term.rows, self.term.cols) {
             self.term.resize(rows, cols);
+            self.selection = None;
             self.dirty = true;
         }
     }
 
     pub fn tick(&mut self, dt: f32) {
-        if self.term.pump() || self.dirty || self.lib.comic != self.sim.meta.comic {
+        let news = self.term.pump();
+        let s = self.term.parser.screen_mut();
+        if news && self.selection.as_mut().is_some_and(|x| !x.follow(s)) {
+            self.selection = None;
+        }
+        let down = s.scrollback() as i32;
+        self.sim.selected = self.selection.as_ref().map(|x| {
+            let (a, b) = x.ends();
+            ((a.0 + down, a.1), (b.0 + down, b.1))
+        });
+        if news || self.dirty || self.lib.comic != self.sim.meta.comic {
             self.dirty = false;
             self.sim.sync(&self.term, &mut self.lib, &self.audio);
         }
@@ -460,6 +519,8 @@ struct App {
     win: Option<Win>,
     error: Option<String>,
     mods: ModifiersState,
+    /// Keys that were already down when the window got focus, like the Enter that started us. Not meant for our shell.
+    carried: Vec<PhysicalKey>,
     /// Seconds spent at an embarrassing frame rate.
     slow: f32,
     cell: f32,
@@ -668,11 +729,23 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::Occluded(o) => self.occluded = o,
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => self.key(event),
+            WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
+                let key = event.physical_key;
+                if event.state == ElementState::Released {
+                    self.carried.retain(|k| *k != key);
+                } else if is_synthetic {
+                    self.carried.push(key);
+                } else if !(event.repeat && self.carried.contains(&key)) {
+                    // Pressed again, or for the first time just as we got focus: that one is for us.
+                    self.carried.retain(|k| *k != key);
+                    self.key(event);
+                }
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(w) = &mut self.win {
                     let uv = [position.x as f32 / w.cfg.width as f32, position.y as f32 / w.cfg.height as f32];
                     w.core.sim.set_mouse(uv);
+                    w.core.mouse_moved();
                 }
             }
             WindowEvent::CursorLeft { .. } => {
@@ -680,9 +753,12 @@ impl ApplicationHandler for App {
                     w.core.sim.set_mouse([-1.0, -1.0]);
                 }
             }
-            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 if let Some(w) = &mut self.win {
-                    w.core.click();
+                    match state {
+                        ElementState::Pressed => w.core.mouse_down(),
+                        ElementState::Released => w.core.mouse_up(),
+                    }
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -753,6 +829,7 @@ fn window(opts: Opts) -> Result<(), String> {
         win: None,
         error: None,
         mods: Default::default(),
+        carried: vec![],
         slow: 0.0,
         last: Instant::now(),
         fps: 60.0,

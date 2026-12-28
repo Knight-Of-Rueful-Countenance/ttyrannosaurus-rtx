@@ -33,7 +33,8 @@ New players get a short tutorial from the dinosaur (Ctrl+Shift+X skips it), and 
 appear once. An open menu borrows the arrow keys, Enter and Esc; typing anything else closes it and goes
 to the shell.
 
-Ctrl +/- changes text size. The mouse wheel scrolls back.
+Drag to select text, double-click for a word, or triple-click for a line. **Ctrl+Shift+C** copies it, or the whole
+screen if nothing is selected, and **Ctrl+Shift+V** pastes. Ctrl +/- changes text size. The mouse wheel scrolls back.
 
 ## Inside Windows Terminal
 
@@ -42,8 +43,8 @@ Ctrl +/- changes text size. The mouse wheel scrolls back.
 
 Works by printing every frame as a sixel image. Needs Windows Terminal 1.22 or newer.
 Windows Terminal keeps the Ctrl+Shift shortcuts for itself, so **F1** opens the menu, **F1 then a letter** picks
-from it, and **F2** closes ads and skips the tutorial. The mouse works; hold Shift to select text the
-normal way, though there is no text, only a picture of some. Smaller windows are faster. Moving `trtx.exe`
+from it, and **F2** closes ads and skips the tutorial. The mouse works: drag to select, then **F1** and
+**C** to copy. Holding Shift selects the terminal's own way, which gets you nothing, as there is no text, only a picture of some. Smaller windows are faster. Moving `trtx.exe`
 means running `--install-tab` again.
 
 ### Inside a Linux terminal (experimental)

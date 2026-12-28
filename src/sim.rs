@@ -178,6 +178,8 @@ pub struct Sim {
     /// "+0.2" texts drifting off the cookie.
     floaters: Vec<(String, Vec3, f32)>,
     mouse: [f32; 2],
+    /// Text to light up: from one gap between letters to another, as (row, column) on the screen.
+    pub selected: Option<((i32, u16), (i32, u16))>,
     view: (Mat4, Vec3),
     in_vim: u8,
     day_t: f32,
@@ -272,6 +274,7 @@ impl Sim {
             golden: 240.0,
             floaters: vec![],
             mouse: [-1.0; 2],
+            selected: None,
             view: (Mat4::IDENTITY, Vec3::Z * 40.0),
             in_vim: 0,
             day_t: 0.0,
@@ -527,6 +530,18 @@ impl Sim {
         let far = inv.project_point3(vec3(self.mouse[0] * 2.0 - 1.0, 1.0 - self.mouse[1] * 2.0, 1.0));
         let d = far - eye;
         eye + d * ((z - eye.z) / d.z)
+    }
+
+    /// Whether a click here means something, rather than being about the text underneath.
+    pub fn wants_click(&self) -> bool {
+        self.panel_open() || self.click_bar().is_some() || (!self.calm && self.over_cookie())
+    }
+
+    /// The row under the mouse, and how far along it, in letters.
+    pub fn pointed(&self) -> (i32, f32) {
+        let (m, first) = (self.mouse_at(0.0), self.home(0, 0));
+        let row = (first.y + 0.5 - m.y).floor().clamp(0.0, self.rows as f32 - 1.0);
+        (row as i32, ((m.x - first.x) / self.cw + 0.5).clamp(0.0, self.cols as f32))
     }
 
     /// Handles a left click, returning anything that needs more than the simulation to carry out.
@@ -1377,7 +1392,12 @@ impl Sim {
                 color: col,
                 glow,
             };
-            if let Some(bg) = c.bg {
+            let at = ((i / self.cols) as i32, (i % self.cols) as u16);
+            // One blank after the text stands for the end of the line.
+            let row_end = || self.cells[i - 1..(i / self.cols + 1) * self.cols].iter().any(|c| c.mesh.is_some());
+            if self.selected.is_some_and(|(a, b)| at >= a && at < b) && (at.1 == 0 || row_end()) {
+                out[CUBE as usize].push(slab(home - Vec3::Z * 0.3, [self.cw, 1.0, 0.12], [0.015, 0.07, 0.30], 0.12));
+            } else if let Some(bg) = c.bg {
                 if bg[0] + bg[1] + bg[2] > 0.004 {
                     out[CUBE as usize].push(slab(home - Vec3::Z * 0.3, [self.cw, 1.0, 0.12], bg, 0.25));
                 }
@@ -1788,4 +1808,27 @@ fn put(out: &mut Vec<Vec<Instance>>, mesh: u32, i: Instance) {
         out.resize(mesh as usize + 1, vec![]);
     }
     out[mesh as usize].push(i);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_mouse_points_at_what_is_drawn_there() {
+        let mut s = Sim::new(0.54, Meta::load(None));
+        (s.rows, s.cols) = (36, 126);
+        s.cells = vec![EMPTY; 36 * 126];
+        for i in 0..200 {
+            // Sway the camera about, and shake it.
+            (s.time, s.shake) = (i as f32 * 0.37, (i % 3) as f32 * 0.5);
+            let vp = s.globals(1920, 1080).vp;
+            for (r, c) in [(0, 0), (0, 125), (35, 0), (35, 125), (17, 60), (i % 36, i % 126)] {
+                let p = vp.project_point3(s.home(r, c));
+                s.set_mouse([p.x * 0.5 + 0.5, 0.5 - p.y * 0.5]);
+                let (row, col) = s.pointed();
+                assert!(row == r as i32 && (col - c as f32 - 0.5).abs() < 0.05, "{r},{c} came out as {row},{col}");
+            }
+        }
+    }
 }
