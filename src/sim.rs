@@ -999,10 +999,8 @@ impl Sim {
     }
 
     /// Purely decorative reactions to a command. The shell does the real work.
-    pub fn on_enter(&mut self, line: &str, audio: &Audio) {
+    pub fn on_enter(&mut self, cmd: &str, audio: &Audio) {
         self.idle = 0.0;
-        // First prompt terminator wins, so redirects later in the line are left alone.
-        let cmd = ["> ", "$ ", "# ", "% ", ">"].iter().find_map(|m| line.split_once(m).map(|x| x.1)).unwrap_or(line);
         let cmd = cmd.trim().to_lowercase();
         let first = cmd.split_whitespace().next().unwrap_or("");
         if !first.is_empty() {

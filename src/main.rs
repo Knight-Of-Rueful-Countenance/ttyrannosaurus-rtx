@@ -137,8 +137,19 @@ pub struct Core {
     pub scroll: usize,
     pub quality: usize,
     dirty: bool,
+    /// What was on the line when the current command was started.
+    prompt: Option<String>,
     /// Kept open once used: on Linux, copied text disappears with the program's clipboard handle.
     clipboard: Option<arboard::Clipboard>,
+}
+
+/// The command on a line, without the prompt.
+fn command<'a>(line: &'a str, prompt: Option<&str>) -> &'a str {
+    let after = prompt.filter(|p| !p.trim().is_empty()).and_then(|p| line.strip_prefix(p));
+    // Typed before the prompt appeared, or the prompt has changed since: look for a usual one.
+    // First prompt terminator wins, so redirects later in the line are left alone.
+    let usual = || ["❯ ", "> ", "$ ", "# ", "% ", ">"].iter().find_map(|m| line.split_once(m).map(|x| x.1));
+    after.or_else(usual).unwrap_or(line).trim()
 }
 
 fn clipboard(c: &mut Option<arboard::Clipboard>) -> Option<&mut arboard::Clipboard> {
@@ -181,20 +192,29 @@ impl Core {
         }
         sim.calm = o.calm;
         let audio = if o.script.is_some() { Audio::silent() } else { Audio::new(o.mute, o.music) };
-        Ok(Core { term: Term::spawn(&o.shell, rows, cols)?, sim, lib, audio, scroll: 0, quality: 0, dirty: true, clipboard: None })
+        Ok(Core { term: Term::spawn(&o.shell, rows, cols)?, sim, lib, audio, scroll: 0, quality: 0, dirty: true, prompt: None, clipboard: None })
     }
 
-    /// Line under the cursor, i.e. what is about to be executed.
-    fn line(&self) -> String {
+    /// Line under the cursor, i.e. what is about to be executed, and the part of it before the cursor.
+    fn line(&self) -> (String, String) {
         let s = self.term.parser.screen();
-        let last = s.cursor_position().0;
+        let (last, col) = s.cursor_position();
         // Long commands wrap, so walk back to where the line really starts.
         let full = |r: u16| s.row_wrapped(r) || s.cell(r, self.term.cols - 1).is_some_and(|c| c.has_contents());
         let mut first = last;
         while first > 0 && full(first - 1) {
             first -= 1;
         }
-        s.rows(0, self.term.cols).skip(first as usize).take((last - first + 1) as usize).collect()
+        let above: String = s.rows(0, self.term.cols).skip(first as usize).take((last - first) as usize).collect();
+        let row = |cols| s.rows(0, cols).nth(last as usize).unwrap_or_default();
+        (above.clone() + &row(self.term.cols), above + &row(col))
+    }
+
+    /// Prompts come in every shape, so whatever is on the line when typing starts must be one.
+    fn note_prompt(&mut self) {
+        if self.prompt.is_none() && !self.term.parser.screen().alternate_screen() {
+            self.prompt = Some(self.line().1);
+        }
     }
 
     /// Do one of the things in the menu.
@@ -338,13 +358,22 @@ impl Core {
         self.set_scroll(0);
         match bytes {
             b"\r" => {
+                let prompt = self.prompt.take();
                 if !self.term.parser.screen().alternate_screen() {
-                    let l = self.line();
-                    self.sim.on_enter(&l, &self.audio);
+                    let l = self.line().0;
+                    self.sim.on_enter(command(&l, prompt.as_deref()), &self.audio);
                 }
             }
+            // Ctrl+C gets a new prompt.
+            b"\x03" => {
+                self.prompt = None;
+                self.sim.on_key(false);
+            }
             b"\x0c" => self.sim.black_hole(&self.audio),
-            _ => self.sim.on_key(bytes == b"\x7f"),
+            _ => {
+                self.note_prompt();
+                self.sim.on_key(bytes == b"\x7f");
+            }
         }
         self.term.write(bytes);
     }
@@ -356,6 +385,7 @@ impl Core {
             t = format!("\x1b[200~{}\x1b[201~", t.replace('\x1b', ""));
         }
         self.set_scroll(0);
+        self.note_prompt();
         self.term.write(t.as_bytes());
     }
 
@@ -735,5 +765,25 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("{e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::command;
+
+    #[test]
+    fn commands_are_found_after_any_prompt() {
+        for p in ["PS C:\\x> ", "me@pc:~$ ", "❯ ", "➜  ~ ", "➜  trtx git:(main) ✗ ", "~/x (main) λ ", "$5 # > "] {
+            assert_eq!(command(&format!("{p}rm a > b"), Some(p)), "rm a > b", "{p}");
+        }
+        // The screen may or may not keep the space at the end.
+        assert_eq!(command("➜  ~ clear", Some("➜  ~")), "clear");
+        // Typed ahead of the prompt.
+        for early in [None, Some(""), Some("building 45%")] {
+            assert_eq!(command("PS C:\\x> cls", early), "cls");
+            assert_eq!(command("❯ echo hi > x", early), "echo hi > x");
+        }
+        assert_eq!(command("no prompt here", None), "no prompt here");
     }
 }

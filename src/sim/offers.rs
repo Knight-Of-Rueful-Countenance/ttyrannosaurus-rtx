@@ -21,7 +21,7 @@ const EVENTS: [(&str, u64); 9] = [
     ("git blame", 3),
     ("ping", 2),
     ("emacs", 10),
-    ("git stash", 2),
+    ("git status", 2),
 ];
 const CONTENTS: [&str; 4] = ["1 x FOSSIL PULL", "500 x AMBER (YOUR OWN)", "1 x GRAVEL, ASSORTED", "A SENSE OF PRIDE AND ACCOMPLISHMENT"];
 
