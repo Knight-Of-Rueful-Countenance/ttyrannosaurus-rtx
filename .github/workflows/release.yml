@@ -55,7 +55,18 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - run: gh release create $env:GITHUB_REF_NAME (Get-ChildItem dist -File).FullName --draft --verify-tag --generate-notes --title "TTYrannosaurus RTX $env:GITHUB_REF_NAME"
+      # The text after # is the name people see on the release page. A release made by hand gets its files too.
+      - run: |
+          $tag = $env:GITHUB_REF_NAME
+          $files = @(Get-ChildItem dist -File | ForEach-Object {
+              $label = if ($_.Name -like '*windows*') { 'Download for Windows 10 and 11 (zip)' } else { 'Download for Linux, beta (tar.gz)' }
+              "$($_.FullName)#$label"
+          })
+          if ($files.Count -ne 2) { throw "expected 2 downloads, found $($files.Count)" }
+          gh release view $tag *> $null
+          if ($LASTEXITCODE) { gh release create $tag --draft --verify-tag --generate-notes --title "TTYrannosaurus RTX $tag" }
+          if (-not $LASTEXITCODE) { gh release upload $tag $files --clobber }
+          exit $LASTEXITCODE
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

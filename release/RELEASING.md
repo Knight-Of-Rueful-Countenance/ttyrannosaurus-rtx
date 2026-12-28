@@ -13,7 +13,7 @@
 2. Check the zip: `powershell -ExecutionPolicy Bypass -File tools\package.ps1`. It lands in `target\dist`.
    For Linux, run `bash tools/package.sh` on Linux or in WSL.
 3. Tag it with the same version and push the tag: `git tag v0.0.66`, then `git push origin v0.0.66`.
-4. GitHub Actions tests, builds and leaves a **draft** release. Download its zip and `.tar.gz`, play them, then publish.
+4. GitHub Actions tests, builds and leaves a **draft** release. Do not make the release by hand first. The "Source code" files are GitHub's own and cannot be removed. Download its zip and `.tar.gz`, play them, then publish.
 5. Upload those same files to itch.io and write a short devlog.
 
 ## The itch.io page
