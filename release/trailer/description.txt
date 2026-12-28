@@ -1,0 +1,15 @@
+It's a terminal. Every letter is a 3D object. The cursor is a dinosaur.
+
+TTYrannosaurus RTX runs your real shell, with real commands and real consequences. rm really does delete your files, just with a meteor.
+
+- Letters fall from orbit
+- cls opens a black hole
+- git push --force calls six meteors
+- Loot eggs, a battle pass, adverts and a cookie, and no way to spend real money on any of it
+- An orchestra that gets louder the faster you type
+
+Free, for Windows and Linux.
+[itch.io link]
+https://github.com/Knight-Of-Rueful-Countenance/ttyrannosaurus-rtx
+
+Everything in the video is the game itself, filmed in RTX ON mode. No trailers were harmed, except this one.

@@ -5,7 +5,6 @@
 - [ ] Make the GitHub repo public. While it is private, nobody else can see its releases or the README's download link.
 - [ ] Try the zip on a PC with a real graphics card, and on one without Rust or Visual Studio.
 - [ ] Try the Linux archive on a real Linux PC with a graphics card (copy, paste, sound, resizing, closing).
-- [ ] Record a trailer and a GIF. Put the GIF at the top of the README.
 - [ ] Make the itch.io page (below).
 
 ## Every release
@@ -13,7 +12,7 @@
 1. Raise `version` in `Cargo.toml` and run `cargo test`, which updates `Cargo.lock` too. Commit and push.
 2. Check the zip: `powershell -ExecutionPolicy Bypass -File tools\package.ps1`. It lands in `target\dist`.
    For Linux, run `bash tools/package.sh` on Linux or in WSL.
-3. Tag it with the same version and push the tag: `git tag v0.0.65`, then `git push origin v0.0.65`.
+3. Tag it with the same version and push the tag: `git tag v0.0.66`, then `git push origin v0.0.66`.
 4. GitHub Actions tests, builds and leaves a **draft** release. Download its zip and `.tar.gz`, play them, then publish.
 5. Upload those same files to itch.io and write a short devlog.
 
@@ -42,3 +41,16 @@ Sizes: cover 630x500, banner 2560x720, background 3840x2160 (use `--quality 0` f
 The background was then saved as a JPEG, because the PNG is 6 MB. Its settings: repeat none, align centre, fixed.
 
 The screenshots are in `release/screenshots`, 1280x720, numbered in the order to upload them. They were taken with `--script` and a made-up save file.
+
+## The trailer and the GIF
+
+`release/trailer` has the scripts. The game films itself: the `film` command in `--script` mode saves every frame at 60 a second,
+however long each takes to draw, and the sound effects next to it. In that folder, after `cargo build --release`:
+
+    pip install pillow numpy imageio-ffmpeg
+    python run.py 2 2560x1440      # film every take: about 15 minutes and 2 GB
+    python cards.py
+    python make.py                 # trailer.mp4
+    python gif.py                  # demo.gif, which the README shows from release/demo.gif
+
+The trailer itself is too big for git, so keep a copy. `thumbnail.jpg` and `description.txt` are for YouTube.

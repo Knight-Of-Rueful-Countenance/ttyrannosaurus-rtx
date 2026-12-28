@@ -257,7 +257,7 @@ pub struct Meta {
     pub rex: Option<usize>,
     pub meteor: Option<usize>,
     pub comic: bool,
-    bought: BTreeSet<usize>,
+    pub bought: BTreeSet<usize>,
     pub sky: Option<usize>,
     pub clack: Option<usize>,
     pub material: usize,

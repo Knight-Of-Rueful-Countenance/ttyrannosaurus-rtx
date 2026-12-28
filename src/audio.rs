@@ -43,13 +43,21 @@ struct Shared {
 pub struct Audio {
     shared: Arc<Shared>,
     stream: Option<cpal::Stream>,
+    /// Being recorded rather than played.
+    taped: bool,
 }
 
 impl Audio {
     pub fn silent() -> Self {
         let shared: Arc<Shared> = Default::default();
         shared.music.store(true, Relaxed);
-        Audio { shared, stream: None }
+        Audio { shared, stream: None, taped: false }
+    }
+
+    /// Send the sound effects, without the music, to a mixer instead of the speakers.
+    pub fn tape(&mut self, rate: f32) -> Mixer {
+        self.taped = true;
+        Mixer::new(self.shared.clone(), rate, 2)
     }
 
     pub fn new(muted: bool, music: bool) -> Self {
@@ -62,7 +70,7 @@ impl Audio {
             let s = shared.clone();
             std::thread::spawn(move || s.score.set(music::render()));
         }
-        Audio { shared, stream }
+        Audio { shared, stream, taped: false }
     }
 
     /// Flips a switch and returns whether sound is now on.
@@ -92,70 +100,81 @@ impl Audio {
             return None;
         }
         let (rate, ch) = (cfg.sample_rate().0 as f32, cfg.channels() as usize);
-        let mut rng = 0x1234_5678u32;
-        let mut pos = 0.0f64;
-        let mut gain = [0.0f32; 3];
-        let mut master = 0.0f32;
-        let s = dev
-            .build_output_stream(
-                &cfg.into(),
-                move |out: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                    let mut vs = shared.voices.lock().unwrap();
-                    let score = shared.score.get();
-                    let on = !shared.muted.load(Relaxed);
-                    let music_on = on && shared.music.load(Relaxed);
-                    let goal = [0, 1, 2].map(|i| if music_on { f32::from_bits(shared.gains[i].load(Relaxed)) } else { 0.0 });
-                    for frame in out.chunks_mut(ch) {
-                        let mut mix = 0.0;
-                        for v in vs.iter_mut() {
-                            rng ^= rng << 13;
-                            rng ^= rng >> 17;
-                            rng ^= rng << 5;
-                            mix += v.sample(1.0 / rate, rng as f32 / u32::MAX as f32 * 2.0 - 1.0);
-                        }
-                        master += (on as u8 as f32 - master) * 0.002;
-                        let sfx = mix * 0.35 * master;
-                        let mut lr = [sfx, sfx];
-                        if let Some(stems) = score {
-                            // Glide between intensities over about a second.
-                            for (g, t) in gain.iter_mut().zip(goal) {
-                                *g += (t - *g) / (0.6 * rate);
-                            }
-                            let n = stems[0].len() / 2;
-                            let (i, f) = (pos as usize, pos.fract() as f32);
-                            let j = (i + 1) % n;
-                            for (s, g) in stems.iter().zip(gain) {
-                                for (c, out) in lr.iter_mut().enumerate() {
-                                    let (a, b) = (s[i * 2 + c] as f32, s[j * 2 + c] as f32);
-                                    *out += (a + (b - a) * f) / 32768.0 * g * 0.75;
-                                }
-                            }
-                            if gain.iter().any(|g| *g > 1e-4) {
-                                pos = (pos + music::RATE as f64 / rate as f64) % n as f64;
-                            }
-                        }
-                        for (c, out) in frame.iter_mut().enumerate() {
-                            *out = if ch == 1 { (lr[0] + lr[1]) * 0.5 } else { *lr.get(c).unwrap_or(&0.0) }.tanh() * 0.7;
-                        }
-                    }
-                    vs.retain(|v| v.t < 2.6);
-                },
-                |_| {},
-                None,
-            )
-            .ok()?;
+        let mut mixer = Mixer::new(shared, rate, ch);
+        let s = dev.build_output_stream(&cfg.into(), move |out: &mut [f32], _: &cpal::OutputCallbackInfo| mixer.fill(out), |_| {}, None).ok()?;
         s.play().ok()?;
         Some(s)
     }
 
     pub fn play(&self, kind: Sfx, pitch: f32) {
-        if self.shared.muted.load(Relaxed) || self.stream.is_none() {
+        if self.shared.muted.load(Relaxed) || (self.stream.is_none() && !self.taped) {
             return;
         }
         let mut v = self.shared.voices.lock().unwrap();
         if v.len() < 24 {
             v.push(Voice { kind, t: 0.0, pitch, phase: 0.0, low: 0.0 });
         }
+    }
+}
+
+/// Turns voices and stems into samples.
+pub struct Mixer {
+    shared: Arc<Shared>,
+    rate: f32,
+    ch: usize,
+    rng: u32,
+    pos: f64,
+    gain: [f32; 3],
+    master: f32,
+}
+
+impl Mixer {
+    fn new(shared: Arc<Shared>, rate: f32, ch: usize) -> Self {
+        Mixer { shared, rate, ch, rng: 0x1234_5678, pos: 0.0, gain: [0.0; 3], master: 0.0 }
+    }
+
+    pub fn fill(&mut self, out: &mut [f32]) {
+        let Mixer { shared, rate, ch, rng, pos, gain, master } = self;
+        let (rate, ch) = (*rate, *ch);
+        let mut vs = shared.voices.lock().unwrap();
+        let score = shared.score.get();
+        let on = !shared.muted.load(Relaxed);
+        let music_on = on && shared.music.load(Relaxed);
+        let goal = [0, 1, 2].map(|i| if music_on { f32::from_bits(shared.gains[i].load(Relaxed)) } else { 0.0 });
+        for frame in out.chunks_mut(ch) {
+            let mut mix = 0.0;
+            for v in vs.iter_mut() {
+                *rng ^= *rng << 13;
+                *rng ^= *rng >> 17;
+                *rng ^= *rng << 5;
+                mix += v.sample(1.0 / rate, *rng as f32 / u32::MAX as f32 * 2.0 - 1.0);
+            }
+            *master += (on as u8 as f32 - *master) * 0.002;
+            let sfx = mix * 0.35 * *master;
+            let mut lr = [sfx, sfx];
+            if let Some(stems) = score {
+                // Glide between intensities over about a second.
+                for (g, t) in gain.iter_mut().zip(goal) {
+                    *g += (t - *g) / (0.6 * rate);
+                }
+                let n = stems[0].len() / 2;
+                let (i, f) = (*pos as usize, pos.fract() as f32);
+                let j = (i + 1) % n;
+                for (s, g) in stems.iter().zip(gain.iter()) {
+                    for (c, out) in lr.iter_mut().enumerate() {
+                        let (a, b) = (s[i * 2 + c] as f32, s[j * 2 + c] as f32);
+                        *out += (a + (b - a) * f) / 32768.0 * g * 0.75;
+                    }
+                }
+                if gain.iter().any(|g| *g > 1e-4) {
+                    *pos = (*pos + music::RATE as f64 / rate as f64) % n as f64;
+                }
+            }
+            for (c, out) in frame.iter_mut().enumerate() {
+                *out = if ch == 1 { (lr[0] + lr[1]) * 0.5 } else { *lr.get(c).unwrap_or(&0.0) }.tanh() * 0.7;
+            }
+        }
+        vs.retain(|v| v.t < 2.6);
     }
 }
 

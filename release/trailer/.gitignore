@@ -1,0 +1,8 @@
+takes/
+cut/
+cards/
+__pycache__/
+*.wav
+*.mp4
+demo.gif
+logo.*

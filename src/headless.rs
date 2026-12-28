@@ -12,13 +12,60 @@
 //!   mouse <u> <v> / click <u> <v>   in 0-1 window coordinates
 //!   shot <file.png>  save a frame
 //!   art <cover|banner|background> <file.png>   store page art, sized by --size
+//!   wear <SHOP ITEM NAME>   own and use something from the shop
+//!   film <file.mkv>  from here on, record 60 frames a second at near-lossless quality, and the sound effects as
+//!                    <file.mkv>.wav. Needs ffmpeg, or TRTX_FFMPEG=<path to it>
+//!   cut              stop recording
 //!   bench <frames>   print average frame time at the current quality
 //!   expect <text>    fail unless the screen contains text
 //!   once <line>      fail unless exactly one screen line equals this
 use crate::meta::ITEMS;
 use crate::sim::{Action, Panel, ACTIONS};
 use crate::{default_quality, gpu::{Gpu, Offscreen, QUALITY}, Core, Opts, Ui};
+use std::io::Write;
 use std::time::{Duration, Instant};
+
+const SOUND: usize = 48000;
+
+struct Film {
+    ffmpeg: std::process::Child,
+    mixer: crate::audio::Mixer,
+    sound: Vec<u8>,
+    path: String,
+}
+
+impl Film {
+    fn new(path: &str, core: &mut Core, w: u32, h: u32) -> Result<Self, String> {
+        let exe = std::env::var("TRTX_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
+        let size = format!("{w}x{h}");
+        let args = ["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &size, "-r", "60", "-i", "-"];
+        let ffmpeg = std::process::Command::new(&exe)
+            .args(args)
+            .args(["-c:v", "libx264rgb", "-preset", "veryfast", "-crf", "8", path])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("{exe}: {e}"))?;
+        Ok(Film { ffmpeg, mixer: core.audio.tape(SOUND as f32), sound: vec![], path: path.into() })
+    }
+
+    fn frame(&mut self, px: &[u8]) -> Result<(), String> {
+        let mut s = [0.0; SOUND / 60 * 2];
+        self.mixer.fill(&mut s);
+        self.sound.extend(s.iter().flat_map(|v| ((v * 32767.0) as i16).to_le_bytes()));
+        self.ffmpeg.stdin.as_mut().unwrap().write_all(px).map_err(|e| format!("ffmpeg: {e}"))
+    }
+
+    fn cut(mut self) -> Result<(), String> {
+        drop(self.ffmpeg.stdin.take());
+        let end = self.ffmpeg.wait().map_err(|e| e.to_string())?;
+        if !end.success() {
+            return Err(format!("ffmpeg: {end}"));
+        }
+        crate::music::wav(&format!("{}.wav", self.path), SOUND as u32, &self.sound)?;
+        println!("filmed {}: {} frames", self.path, self.sound.len() / (SOUND / 60 * 4));
+        Ok(())
+    }
+}
 
 pub fn run(o: Opts) -> Result<(), String> {
     let path = o.script.clone().unwrap();
@@ -37,13 +84,6 @@ pub fn run(o: Opts) -> Result<(), String> {
     println!("grid: {}x{}", core.term.cols, core.term.rows);
     let screen = Offscreen::new(&gpu, w, h);
 
-    fn wait(core: &mut Core, secs: f32) {
-        let n = (secs * 60.0).round().max(1.0) as u32;
-        for _ in 0..n {
-            core.tick(1.0 / 60.0);
-            std::thread::sleep(Duration::from_millis(16));
-        }
-    }
     fn draw(core: &mut Core, gpu: &mut Gpu, view: &wgpu::TextureView, w: u32, h: u32) {
         let q = core.quality;
         core.sim.hud = QUALITY[q].name.into();
@@ -52,6 +92,21 @@ pub fn run(o: Opts) -> Result<(), String> {
         let g = core.sim.globals(w, h);
         gpu.render(view, w, h, q, &core.lib, &inst, g);
     }
+
+    let mut film: Option<Film> = None;
+    let wait = |core: &mut Core, gpu: &mut Gpu, film: &mut Option<Film>, secs: f32| -> Result<(), String> {
+        let n = (secs * 60.0).round().max(1.0) as u32;
+        for _ in 0..n {
+            let t = Instant::now();
+            core.tick(1.0 / 60.0);
+            if let Some(f) = film {
+                draw(core, gpu, &screen.view, w, h);
+                f.frame(&screen.read(gpu))?;
+            }
+            std::thread::sleep(Duration::from_millis(16).saturating_sub(t.elapsed()));
+        }
+        Ok(())
+    };
 
     for (no, line) in script.lines().enumerate() {
         let line = line.trim();
@@ -63,7 +118,7 @@ pub fn run(o: Opts) -> Result<(), String> {
             "type" => {
                 for c in arg.chars() {
                     core.press(Ui::Other, c.to_string().as_bytes());
-                    wait(&mut core, 0.06);
+                    wait(&mut core, &mut gpu, &mut film, 0.06)?;
                 }
             }
             "key" => {
@@ -81,7 +136,14 @@ pub fn run(o: Opts) -> Result<(), String> {
                 };
                 core.press(ui, b);
             }
-            "wait" => wait(&mut core, arg.parse().map_err(|_| bad())?),
+            "wait" => wait(&mut core, &mut gpu, &mut film, arg.parse().map_err(|_| bad())?)?,
+            "film" => film = Some(Film::new(arg, &mut core, w, h)?),
+            "cut" => film.take().map_or(Ok(()), Film::cut)?,
+            "wear" => {
+                let i = crate::meta::SHOP.iter().position(|g| g.name == arg).ok_or_else(bad)?;
+                core.sim.meta.bought.insert(i);
+                core.sim.meta.wear(crate::meta::Piece::Good(i));
+            }
             "quality" => core.quality = idx()?,
             "material" => core.sim.material = idx()?,
             "act" => {
@@ -178,5 +240,5 @@ pub fn run(o: Opts) -> Result<(), String> {
             _ => return Err(bad()),
         }
     }
-    Ok(())
+    film.map_or(Ok(()), Film::cut)
 }

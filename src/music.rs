@@ -331,13 +331,18 @@ pub fn render() -> [Stem; 3] {
 pub fn export(path: &str) -> Result<(), String> {
     let [a, b, c] = render();
     let data: Vec<u8> = (0..a.len()).flat_map(|i| a[i].saturating_add(b[i]).saturating_add(c[i]).to_le_bytes()).collect();
+    wav(path, RATE as u32, &data)
+}
+
+/// 16 bit stereo.
+pub fn wav(path: &str, rate: u32, data: &[u8]) -> Result<(), String> {
     let mut w: Vec<u8> = b"RIFF".to_vec();
     w.extend((36 + data.len() as u32).to_le_bytes());
     w.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
-    w.extend((RATE as u32).to_le_bytes());
-    w.extend((RATE as u32 * 4).to_le_bytes());
+    w.extend(rate.to_le_bytes());
+    w.extend((rate * 4).to_le_bytes());
     w.extend(b"\x04\0\x10\0data");
     w.extend((data.len() as u32).to_le_bytes());
-    w.extend(data);
+    w.extend_from_slice(data);
     std::fs::write(path, w).map_err(|e| format!("{path}: {e}"))
 }

@@ -2,6 +2,8 @@
 
 A terminal emulator where every character is a 3D object. It runs a real shell. It should not.
 
+![Typed letters land with a thud, cls opens a black hole, and git push --force calls six meteors](release/demo.gif)
+
 ## Getting it
 
 **Windows 10 or 11:** download the zip from
