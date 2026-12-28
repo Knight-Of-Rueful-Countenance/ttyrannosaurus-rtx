@@ -11,7 +11,10 @@ HELP      Ctrl+Shift+Space opens a menu of everything.
           Ctrl+Shift+Q changes graphics quality if it is slow.
           Ctrl+Shift+S mutes the orchestra.
           Ctrl+Shift+A is calm mode, for when you have work to do.
-          ./trtx --help lists every option. --sixel is Windows only.
+          ./trtx --help lists every option.
+
+IN A TAB  ./trtx --sixel runs it inside your terminal, if that can show sixel
+          images, as Konsole and foot can. Experimental. F12 opens the menu.
 
 SAVES     ~/.local/share/TTYrannosaurusRTX/save.txt holds counters and
           unlocks, never your commands. To uninstall, delete that folder

@@ -1,9 +1,9 @@
 //! A terminal, drawing a picture of a terminal, inside a terminal.
 //!
 //! `trtx --sixel` renders without a window and prints every frame to the host terminal as a sixel
-//! image. Windows only, needs Windows Terminal 1.22 or newer.
-//! Set TRTX_SIXEL_LOG=<file> to get per-frame timings as CSV.
-#![cfg_attr(not(windows), allow(dead_code))]
+//! image. Needs Windows Terminal 1.22 or newer, or on Linux any terminal that shows sixels.
+//! Set TRTX_SIXEL_LOG=<file> to get per-frame timings as CSV, and TRTX_SIXEL_WHOLE=1 to resend the
+//! whole picture every frame, for terminals that show nothing but the latest changes.
 
 /// Pixels that moved less than this (summed over RGB) since they were last sent are not resent.
 const TOLERANCE: i32 = 12;
@@ -15,6 +15,8 @@ pub struct Encoder {
     h: usize,
     /// What the host is showing, or None where it has never been told.
     shown: Vec<Option<[u8; 3]>>,
+    /// Send everything whenever anything changes.
+    whole: bool,
 }
 
 fn bin(p: [u8; 3]) -> usize {
@@ -134,14 +136,21 @@ fn band(cells: &[Option<u8>], w: usize, bits: &mut [u8], out: &mut Vec<u8>) {
     out.push(b'-');
 }
 
+fn same(new: &[u8], old: &Option<[u8; 3]>) -> bool {
+    old.is_some_and(|o| (0..3).map(|i| (o[i] as i32 - new[i] as i32).abs()).sum::<i32>() < TOLERANCE)
+}
+
 impl Encoder {
-    pub fn new(w: usize, h: usize) -> Self {
-        Encoder { w, h, shown: vec![None; w * h] }
+    pub fn new(w: usize, h: usize, whole: bool) -> Self {
+        Encoder { w, h, shown: vec![None; w * h], whole }
     }
 
     /// Returns None if the frame looks the same as the last one.
     pub fn encode(&mut self, rgba: &[u8]) -> Option<Vec<u8>> {
         let w = self.w;
+        if self.whole && rgba.chunks_exact(4).zip(&self.shown).any(|(p, old)| !same(p, old)) {
+            self.shown.fill(None);
+        }
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
         let rows = self.h.div_ceil(6).div_ceil(threads) * 6;
         let mut changed = vec![false; w * self.h];
@@ -155,8 +164,7 @@ impl Encoder {
                         let mut hist = vec![0u32; 1 << 15];
                         for ((p, old), ch) in px.chunks_exact(4).zip(shown).zip(changed) {
                             let new = [p[0], p[1], p[2]];
-                            let same = old.is_some_and(|o| (0..3).map(|i| (o[i] as i32 - new[i] as i32).abs()).sum::<i32>() < TOLERANCE);
-                            if !same {
+                            if !same(p, old) {
                                 *old = Some(new);
                                 *ch = true;
                                 hist[bin(new)] += 1;
@@ -232,8 +240,11 @@ fn split(buf: &mut Vec<u8>) -> Vec<Input> {
             [0x1b, b, ..] if *b != 0x1b => 1 + utf8_len(*b),
             [b, ..] => utf8_len(*b),
             [] => break,
+        };
+        // The rest of a character can arrive in the next read.
+        if n > rest.len() {
+            break;
         }
-        .min(rest.len());
         let one = rest[..n].to_vec();
         let reply = one.starts_with(b"\x1b[") && matches!(one[n - 1], b'n' | b'c' | b't');
         out.push(if reply { Input::Reply(one) } else { Input::Key(one) });
@@ -267,6 +278,13 @@ fn mouse(k: &[u8], (cols, rows): (u32, u32)) -> Option<Mouse> {
     Some(Mouse { at, click: b & !0b11100 == 0 && *last == b'M', wheel })
 }
 
+/// Row and column from a cursor position report. They look like F3 with a modifier, so they are not
+/// replies unless somebody is waiting for one.
+fn position(k: &[u8]) -> Option<(u32, u32)> {
+    let (row, col) = std::str::from_utf8(k.strip_prefix(b"\x1b[")?.strip_suffix(b"R")?).ok()?.split_once(';')?;
+    Some((row.parse().ok()?, col.parse().ok()?))
+}
+
 fn utf8_len(b: u8) -> usize {
     match b {
         0xc0..=0xdf => 2,
@@ -276,39 +294,29 @@ fn utf8_len(b: u8) -> usize {
     }
 }
 
-#[cfg(not(windows))]
-pub fn run(_: crate::Opts) -> Result<(), String> {
-    Err("--sixel only works on Windows so far".into())
-}
+const ENTER: &[u8] = b"\x1b[?1049h\x1b[?25l\x1b[?80h\x1b[?1003h\x1b[?1006h\x1b[2J";
+const LEAVE: &[u8] = b"\x1b[m\x1b[?1006l\x1b[?1003l\x1b[?80l\x1b[?25h\x1b[?1049l";
 
-#[cfg(windows)]
 pub use host::run;
 
 #[cfg(windows)]
-mod host {
-    use super::{mouse, split, Encoder, Input};
-    use crate::gpu::{Gpu, Offscreen, QUALITY};
-    use crate::sim::Action;
-    use crate::{default_quality, fps_joke, grid, Core, Opts, Ui};
+mod tty {
+    use super::{split, Input, LEAVE};
     use std::fs::File;
     use std::io::Write;
     use std::os::windows::io::AsRawHandle;
     use std::sync::mpsc::{channel, Receiver};
-    use std::time::{Duration, Instant};
     use windows_sys::Win32::System::Console::*;
 
-    const ENTER: &[u8] = b"\x1b[?1049h\x1b[?25l\x1b[?80h\x1b[?1003h\x1b[?1006h\x1b[2J";
-    const LEAVE: &[u8] = b"\x1b[?1006l\x1b[?1003l\x1b[?80l\x1b[?25h\x1b[?1049l";
-
     /// The tab we live in. Puts everything back when dropped.
-    struct Host {
+    pub struct Host {
         input: File,
         output: File,
         modes: (u32, u32),
     }
 
     impl Host {
-        fn open() -> Result<Self, String> {
+        pub fn open() -> Result<Self, String> {
             let open = |n: &str| File::options().read(true).write(true).open(n).map_err(|e| format!("--sixel needs a terminal to live in ({n}: {e})"));
             let (input, output) = (open("CONIN$")?, open("CONOUT$")?);
             let mut modes = (0, 0);
@@ -322,7 +330,7 @@ mod host {
             Ok(Host { input, output, modes })
         }
 
-        fn listen(&self) -> Result<Receiver<Input>, String> {
+        pub fn listen(&self) -> Result<Receiver<Input>, String> {
             let (tx, rx) = channel();
             let handle = self.input.try_clone().map_err(|e| e.to_string())?;
             std::thread::spawn(move || {
@@ -349,12 +357,17 @@ mod host {
             Ok(rx)
         }
 
-        fn write(&mut self, b: &[u8]) -> Result<(), String> {
+        pub fn write(&mut self, b: &[u8]) -> Result<(), String> {
             self.output.write_all(b).map_err(|e| e.to_string())
         }
 
+        /// Only the first answer counts: Windows Terminal pretends its cells never change size.
+        pub fn cell(&self) -> Option<(u32, u32)> {
+            None
+        }
+
         /// Columns and rows.
-        fn size(&self) -> (u32, u32) {
+        pub fn size(&self) -> (u32, u32) {
             unsafe {
                 let mut i: CONSOLE_SCREEN_BUFFER_INFO = std::mem::zeroed();
                 GetConsoleScreenBufferInfo(self.output.as_raw_handle(), &mut i);
@@ -373,6 +386,116 @@ mod host {
             }
         }
     }
+}
+
+#[cfg(unix)]
+mod tty {
+    use super::{split, Input, LEAVE};
+    use std::fs::File;
+    use std::io::{Read, Write};
+    use std::os::fd::AsRawFd;
+    use std::sync::mpsc::{channel, Receiver};
+
+    /// The tab we live in. Puts everything back when dropped.
+    pub struct Host {
+        tty: File,
+        modes: libc::termios,
+        /// Where stderr really goes. Graphics drivers and ALSA like to print warnings over the picture.
+        stderr: i32,
+    }
+
+    impl Host {
+        pub fn open() -> Result<Self, String> {
+            let gone = |e: std::io::Error| format!("--sixel needs a terminal to live in (/dev/tty: {e})");
+            let tty = File::options().read(true).write(true).open("/dev/tty").map_err(gone)?;
+            let null = File::options().write(true).open("/dev/null").map_err(|e| e.to_string())?;
+            unsafe {
+                let mut modes: libc::termios = std::mem::zeroed();
+                if libc::tcgetattr(tty.as_raw_fd(), &mut modes) != 0 {
+                    return Err(gone(std::io::Error::last_os_error()));
+                }
+                let mut raw = modes;
+                libc::cfmakeraw(&mut raw);
+                if libc::tcsetattr(tty.as_raw_fd(), libc::TCSANOW, &raw) != 0 {
+                    return Err(gone(std::io::Error::last_os_error()));
+                }
+                let stderr = libc::fcntl(2, libc::F_DUPFD_CLOEXEC, 3);
+                libc::dup2(null.as_raw_fd(), 2);
+                // Panics would vanish with the rest of stderr, or be wiped with the picture.
+                std::panic::set_hook(Box::new(|p| {
+                    if let Ok(mut t) = File::options().write(true).open("/dev/tty") {
+                        let _ = t.write_all(LEAVE);
+                        let _ = write!(t, "{p}\r\n");
+                    }
+                }));
+                Ok(Host { tty, modes, stderr })
+            }
+        }
+
+        pub fn listen(&self) -> Result<Receiver<Input>, String> {
+            let (tx, rx) = channel();
+            let mut tty = self.tty.try_clone().map_err(|e| e.to_string())?;
+            std::thread::spawn(move || {
+                let (mut bytes, mut buf) = ([0u8; 4096], vec![]);
+                while let Ok(n @ 1..) = tty.read(&mut bytes) {
+                    buf.extend_from_slice(&bytes[..n]);
+                    if split(&mut buf).into_iter().any(|i| tx.send(i).is_err()) {
+                        return;
+                    }
+                }
+            });
+            Ok(rx)
+        }
+
+        pub fn write(&mut self, b: &[u8]) -> Result<(), String> {
+            self.tty.write_all(b).map_err(|e| e.to_string())
+        }
+
+        fn window(&self) -> libc::winsize {
+            unsafe {
+                let mut w: libc::winsize = std::mem::zeroed();
+                libc::ioctl(self.tty.as_raw_fd(), libc::TIOCGWINSZ, &mut w);
+                w
+            }
+        }
+
+        /// Pixels per character, from terminals that tell the kernel. Zooming changes it.
+        pub fn cell(&self) -> Option<(u32, u32)> {
+            let w = self.window();
+            let per = |px: u16, n: u16| (px as u32).checked_div(n as u32).filter(|c| *c > 0);
+            Some((per(w.ws_xpixel, w.ws_col)?, per(w.ws_ypixel, w.ws_row)?))
+        }
+
+        /// Columns and rows.
+        pub fn size(&self) -> (u32, u32) {
+            let w = self.window();
+            (w.ws_col.max(1) as u32, w.ws_row.max(1) as u32)
+        }
+    }
+
+    impl Drop for Host {
+        fn drop(&mut self) {
+            let _ = self.write(LEAVE);
+            unsafe {
+                libc::tcsetattr(self.tty.as_raw_fd(), libc::TCSANOW, &self.modes);
+                if self.stderr >= 0 {
+                    libc::dup2(self.stderr, 2);
+                    libc::close(self.stderr);
+                }
+            }
+        }
+    }
+}
+
+mod host {
+    use super::{mouse, position, tty::Host, Encoder, Input, ENTER};
+    use crate::gpu::{Gpu, Offscreen, QUALITY};
+    use crate::sim::Action;
+    use crate::{default_quality, fps_joke, grid, Core, Opts, Ui};
+    use std::fs::File;
+    use std::io::Write;
+    use std::sync::mpsc::Receiver;
+    use std::time::{Duration, Instant};
 
     /// Wait for a reply ending in `end`, keeping anything typed meanwhile for later.
     fn reply(rx: &Receiver<Input>, end: u8, keys: &mut Vec<Vec<u8>>, patience: Duration) -> Option<Vec<u8>> {
@@ -384,6 +507,30 @@ mod host {
                 Input::Key(k) => keys.push(k),
             }
         }
+    }
+
+    /// Terminals disagree on which way round mode 80 goes. In the wrong one the cursor follows the
+    /// picture, and a full screen of it scrolls away. So send a small picture and see what happens.
+    /// Returns the rows to leave empty at the bottom.
+    fn hold_still(host: &mut Host, rx: &Receiver<Input>, keys: &mut Vec<Vec<u8>>) -> Result<u32, String> {
+        // Any row left empty should at least be black.
+        host.write(b"\x1b[40m\x1b[2J")?;
+        for mode in ["\x1b[?80h", "\x1b[?80l"] {
+            // One transparent column, 60 pixels tall.
+            host.write(format!("{mode}\x1b[H\x1bP7;1q\"1;1;1;60{}\x1b\\\x1b[6n", "?-".repeat(10)).as_bytes())?;
+            let until = Instant::now() + Duration::from_secs(1);
+            while let Ok(i) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                match i {
+                    Input::Key(k) => match position(&k) {
+                        Some((1, 1)) => return Ok(0),
+                        Some(_) => break,
+                        None => keys.push(k),
+                    },
+                    Input::Reply(_) => {}
+                }
+            }
+        }
+        Ok(1)
     }
 
     fn numbers(reply: &[u8]) -> Vec<u32> {
@@ -412,6 +559,8 @@ mod host {
             // Ctrl+Shift+Space belongs to Windows Terminal, and the rest of Ctrl+Shift does not
             // survive the trip as plain escape codes. So: F1 for the menu, F2 instead of X.
             b"\x1bOP" => return core.act(Action::Menu),
+            // Konsole and friends keep F1 for their manuals.
+            b"\x1b[24~" if cfg!(unix) => return core.act(Action::Menu),
             b"\x1bOQ" => return core.act(Action::Dismiss),
             b"\x1b[A" => Ui::Up,
             b"\x1b[B" => Ui::Down,
@@ -450,7 +599,8 @@ mod host {
             }
         }
         if !sixel {
-            return Err("this terminal cannot show sixel images. Windows Terminal 1.22 or newer can.".into());
+            let who = if cfg!(windows) { "Windows Terminal 1.22 or newer" } else { "Konsole, foot and WezTerm" };
+            return Err(format!("this terminal cannot show sixel images. {who} can."));
         }
 
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
@@ -468,15 +618,24 @@ mod host {
             let _ = writeln!(l, "at_ms,render_ms,encode_ms,write_ms,ack_ms,bytes");
         }
 
-        let mut size = host.size();
+        host.write(ENTER)?;
+        let spare = if cfg!(unix) { hold_still(&mut host, &rx, &mut keys)? } else { 0 };
+        // What the picture covers, in characters.
+        let area = |host: &Host| {
+            let (cols, rows) = host.size();
+            (cols, rows.saturating_sub(spare).max(1))
+        };
+        let mut size = area(&host);
+        cell = host.cell().unwrap_or(cell);
         let (mut w, mut h) = (size.0 * cell.0, size.1 * cell.1);
+        // Konsole drops the old picture when a new one covers it, instead of drawing on top.
+        let whole = ["KONSOLE_VERSION", "TRTX_SIXEL_WHOLE"].iter().any(|v| std::env::var_os(v).is_some());
         let mut core = Core::new(&o, w, h)?;
         core.quality = o.quality.unwrap_or_else(|| default_quality(&gpu.info));
         core.sim.in_tab = true;
         core.sim.popup("TTYRANNOSAURUS RTX", [0.2, 1.0, 0.35]);
         let mut screen = Offscreen::new(&gpu, w, h);
-        let mut enc = Encoder::new(w as usize, h as usize);
-        host.write(ENTER)?;
+        let mut enc = Encoder::new(w as usize, h as usize, whole);
 
         let start = Instant::now();
         let (mut last, mut fps, mut sent) = (Instant::now(), 30.0f32, 0);
@@ -490,14 +649,15 @@ mod host {
                 }
             }
             keys.drain(..).for_each(|k| press(&mut core, k, size));
-            if host.size() != size {
-                size = host.size();
+            let now = (area(&host), host.cell().unwrap_or(cell));
+            if now != (size, cell) {
+                (size, cell) = now;
                 (w, h) = (size.0 * cell.0, size.1 * cell.1);
                 let (r, c) = grid(w, h, o.cell, core.lib.cell_w);
                 core.resize(r, c);
                 core.sim.earthquake(0.5);
                 screen = Offscreen::new(&gpu, w, h);
-                enc = Encoder::new(w as usize, h as usize);
+                enc = Encoder::new(w as usize, h as usize, whole);
                 host.write(b"\x1b[2J")?;
             }
             core.sim.hud = format!("{} {fps:.0} FPS SIXEL {} KB {}", QUALITY[core.quality].name, sent / 1024, fps_joke(fps));
@@ -588,7 +748,7 @@ mod tests {
         let (w, h) = (64, 40);
         let mut img: Vec<u8> = (0..w * h).flat_map(|i| [(i % w * 4) as u8, (i / w * 6) as u8, 40, 255]).collect();
         let mut canvas = vec![[999; 3]; w * h];
-        let mut e = Encoder::new(w, h);
+        let mut e = Encoder::new(w, h, false);
         draw(&e.encode(&img).unwrap(), w, &mut canvas);
         close(&canvas, &img, 24);
         assert!(e.encode(&img).is_none(), "an unchanged frame must cost nothing");
@@ -597,6 +757,14 @@ mod tests {
         let patch = e.encode(&img).unwrap();
         assert!(patch.len() < 100, "{} bytes for one pixel", patch.len());
         draw(&patch, w, &mut canvas);
+        close(&canvas, &img, 24);
+        // Unless the host forgets the old frame, and needs all of it every time.
+        let mut e = Encoder::new(w, h, true);
+        e.encode(&img).unwrap();
+        assert!(e.encode(&img).is_none());
+        img[0] = 255;
+        let mut canvas = vec![[999; 3]; w * h];
+        draw(&e.encode(&img).unwrap(), w, &mut canvas);
         close(&canvas, &img, 24);
     }
 
@@ -623,5 +791,12 @@ mod tests {
         b.push(b'C');
         assert_eq!(split(&mut b), [key(b"\x1b[1;5C")]);
         assert_eq!(split(&mut b"\x1b".to_vec()), [key(b"\x1b")]);
+        // Half a character waits for the other half.
+        let mut b = vec![b'a', 0xc3];
+        assert_eq!(split(&mut b), [key(b"a")]);
+        b.push(0xa9);
+        assert_eq!(split(&mut b), [key("é".as_bytes())]);
+        assert_eq!(position(b"\x1b[12;5R"), Some((12, 5)));
+        assert_eq!(position(b"\x1b[A"), None);
     }
 }

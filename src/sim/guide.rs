@@ -107,15 +107,18 @@ const HINTS: [&str; 5] = [
     "YOU OWN SEVERAL THINGS. CTRL+SHIFT+I TO CHOOSE WHAT TO WEAR",
 ];
 
+/// Opens the menu in --sixel mode. Linux terminals tend to keep F1 for their own help.
+const TAB_MENU: &str = if cfg!(windows) { "F1" } else { "F12" };
+
 /// Rewrite shortcut hints for tab mode, where the host terminal keeps Ctrl+Shift for itself.
 pub(super) fn keys(in_tab: bool, s: &str) -> String {
     if !in_tab {
         return s.into();
     }
     s.replace("CTRL+SHIFT + THE LETTER", "PRESS THE LETTER")
-        .replace("CTRL+SHIFT+SPACE", "F1")
+        .replace("CTRL+SHIFT+SPACE", TAB_MENU)
         .replace("CTRL+SHIFT+X", "F2")
-        .replace("CTRL+SHIFT+", "F1 THEN ")
+        .replace("CTRL+SHIFT+", &format!("{TAB_MENU} THEN "))
 }
 
 impl Action {
@@ -405,7 +408,7 @@ mod tests {
             assert_eq!(keys(false, &s), s);
             assert!(!keys(true, &s).contains("CTRL"), "{s}");
         }
-        assert_eq!(keys(true, LESSONS[2]), "HAVE A FREE EGG. F1 THEN G, OR CLICK THE EGG.");
+        assert_eq!(keys(true, LESSONS[2]), format!("HAVE A FREE EGG. {TAB_MENU} THEN G, OR CLICK THE EGG."));
         let mut s = Sim::new(0.47, Meta::load(None));
         s.toggle_menu();
         assert_eq!(s.menu_letter('Z'), None);

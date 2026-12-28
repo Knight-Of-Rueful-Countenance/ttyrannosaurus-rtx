@@ -9,7 +9,7 @@ A terminal emulator where every character is a 3D object. It runs a real shell. 
 can stay, and run `trtx.exe`. It is not signed, so Windows may object: choose **More info**, then **Run anyway**.
 
 **Linux (beta, 64-bit PC):** download the `.tar.gz` from the same page, unpack it and run `./trtx`. It works on X11 and
-Wayland and needs a Vulkan or OpenGL driver. The Windows Terminal parts below are Windows only.
+Wayland and needs a Vulkan or OpenGL driver.
 
 The shell is real. `rm` really deletes files. The meteor is extra.
 
@@ -43,6 +43,12 @@ Windows Terminal keeps the Ctrl+Shift shortcuts for itself, so **F1** opens the 
 from it, and **F2** closes ads and skips the tutorial. The mouse works; hold Shift to select text the
 normal way, though there is no text, only a picture of some. Smaller windows are faster. Moving `trtx.exe`
 means running `--install-tab` again.
+
+### Inside a Linux terminal (experimental)
+
+`./trtx --sixel` works in terminals that can show sixel images. Tested in Konsole, foot and xterm (`xterm -ti vt340`).
+**F12** opens the menu here, because many terminals keep F1 for their own help. The rest is as above, without
+`--install-tab`. If you see only the edges of things, set `TRTX_SIXEL_WHOLE=1`, which Konsole gets automatically.
 
 The orchestra does not care which tab you are looking at. It keeps playing from the background, and every
 extra tab brings its own orchestra, none of them in time with the others. This is a feature. `--mute` starts

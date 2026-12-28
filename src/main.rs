@@ -42,8 +42,9 @@ usage: trtx [options] [-- shell args...]
   --cell <px>        character cell height in pixels (default 26)
   --save <file>      where to keep Amber and unlocks (default: your app data folder)
   --script <file>    render a scripted session without a window (see headless.rs)
-  --sixel            run inside this Windows Terminal tab instead of a window (Windows only)
-                     F1 opens the menu, F1 then a letter picks from it, F2 closes whatever is in the way
+  --sixel            run inside this terminal instead of a window, if it can show sixel images
+                     F1 (F12 on Linux) opens the menu, then a letter picks from it, F2 closes
+                     whatever is in the way
   --install-tab      add TTYrannosaurus RTX to Windows Terminal's new tab menu
   --uninstall-tab    remove it again
   --size <WxH>       frame size for --script (default 1280x720)
