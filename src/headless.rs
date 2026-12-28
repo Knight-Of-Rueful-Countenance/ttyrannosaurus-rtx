@@ -11,6 +11,7 @@
 //!   league <0-5> / weekxp <n>   set the leaderboard up
 //!   mouse <u> <v> / click <u> <v>   in 0-1 window coordinates
 //!   shot <file.png>  save a frame
+//!   art <cover|banner|background> <file.png>   store page art, sized by --size
 //!   bench <frames>   print average frame time at the current quality
 //!   expect <text>    fail unless the screen contains text
 //!   once <line>      fail unless exactly one screen line equals this
@@ -133,6 +134,19 @@ pub fn run(o: Opts) -> Result<(), String> {
                 draw(&mut core, &mut gpu, &screen.view, w, h);
                 image::save_buffer(arg, &screen.read(&gpu), w, h, image::ColorType::Rgba8).map_err(|e| e.to_string())?;
                 println!("saved {arg}");
+            }
+            "art" => {
+                let (what, file) = arg.split_once(' ').ok_or_else(bad)?;
+                let inst = core.sim.poster(what, &mut core.lib).ok_or_else(bad)?;
+                let g = core.sim.globals(w, h);
+                gpu.render(&screen.view, w, h, core.quality, &core.lib, &inst, g);
+                let mut px = screen.read(&gpu);
+                if what == "background" {
+                    // The page has to stay readable on top of it.
+                    px.chunks_exact_mut(4).for_each(|p| p[..3].iter_mut().for_each(|c| *c = (*c as f32 * 0.55) as u8));
+                }
+                image::save_buffer(file, &px, w, h, image::ColorType::Rgba8).map_err(|e| e.to_string())?;
+                println!("saved {file}");
             }
             "bench" => {
                 let n: u32 = arg.parse().map_err(|_| bad())?;

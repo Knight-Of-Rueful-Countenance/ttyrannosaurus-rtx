@@ -4,6 +4,7 @@ mod guilt;
 mod inventory;
 mod leaderboard;
 mod offers;
+mod poster;
 pub use guide::{Action, Hint, ACTIONS};
 
 use crate::audio::{Audio, Sfx};

@@ -28,5 +28,15 @@
 | Tags | To decide, up to 10 |
 | Visibility | Draft until it has been checked, then Public |
 
-Pictures needed: cover 630x500, about 8 screenshots at 1280x720, and optionally a banner and background.
-`--script` can take the screenshots (commands are in `src/headless.rs`).
+## Pictures
+
+The cover, banner and background are in `release/art`. The game draws them itself (`src/sim/poster.rs`). To redo one:
+
+    echo wait 0.5 > art.txt
+    echo art cover cover.png >> art.txt
+    trtx --script art.txt --size 630x500 --quality 4 --mute
+
+Sizes: cover 630x500, banner 2560x720, background 3840x2160 (use `--quality 0` for that one, it is only sky).
+The background was then saved as a JPEG, because the PNG is 6 MB. Its settings: repeat none, align centre, fixed.
+
+Still needed: about 8 screenshots at 1280x720, also with `--script`.
