@@ -140,8 +140,6 @@ addEventListener("drop", e => {
 });
 addEventListener("contextmenu", e => e.preventDefault());
 
-if (!navigator.gpu) {
-  trtx.fail("This browser has no WebGPU. Try a recent Chrome or Edge.");
-} else {
-  init().catch(e => trtx.fail(String(e)));
-}
+// Without WebGPU there is WebGL, which has to translate the shaders first. Windows takes its time over that.
+if (!await navigator.gpu?.requestAdapter().catch(() => null)) note.textContent += "\nThis browser needs a moment. Up to 20 seconds on Windows.";
+init().catch(e => trtx.fail(String(e)));

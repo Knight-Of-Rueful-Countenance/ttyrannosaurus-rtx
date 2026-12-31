@@ -1,6 +1,6 @@
 # The web version
 
-The terminal, compiled to WebAssembly and drawn with WebGPU, next to a real Linux in an emulated PC
+The terminal, compiled to WebAssembly and drawn with WebGPU (or WebGL2 where that is missing), next to a real Linux in an emulated PC
 ([v86](https://github.com/copy/v86)). They talk over a virtual serial cable. Linux is not where the graphics happen: it
 has no GPU in there.
 

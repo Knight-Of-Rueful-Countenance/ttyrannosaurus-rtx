@@ -576,7 +576,11 @@ struct App {
 impl Win {
     async fn new(window: Arc<Window>, opts: Opts) -> Result<Win, String> {
         let size = window.inner_size();
+        #[cfg(not(target_arch = "wasm32"))]
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        // WebGPU, or WebGL where a browser does not have that, or will not let this GPU have it.
+        #[cfg(target_arch = "wasm32")]
+        let instance = wgpu::util::new_instance_with_webgpu_detection(&wgpu::InstanceDescriptor::default()).await;
         let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
         let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,

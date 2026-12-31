@@ -50,10 +50,11 @@ Everything else:
 
 Never tried anywhere yet:
 
-- [ ] Chrome, Firefox and Safari. Only Edge has been tested. A browser without WebGPU should get a clear message.
-- [ ] A phone, with "Mobile friendly" on. Leave it off if it is no use there. Chrome for Android refuses WebGPU on some
-  graphics chips, such as Samsung's Xclipse (most Exynos phones since 2022). To test on one, turn on
-  `chrome://flags/#enable-unsafe-webgpu`, and turn it off afterwards. Do not ask visitors to do that.
+- [ ] Chrome, Firefox and Safari. Only Edge, and Firefox on Windows, have been tried. Browsers without WebGPU use
+  WebGL2 instead, which should look the same but can take some 15 seconds to start on Windows.
+- [ ] A phone, with "Mobile friendly" on. Leave it off if it is no use there. Try Firefox as well as Chrome: Firefox for
+  Android has no WebGPU, and Chrome refuses it on some chips, such as Samsung's Xclipse. Both should use WebGL2.
+  First try, on a Samsung phone: starts at once, 60 to 120 fps, and the keyboard opens. Still to check:
   - Tapping the text opens the keyboard, and the prompt and the row of extra keys stay visible above it.
   - Typing, swipe typing, autocorrect and Backspace reach the shell as they look. Ctrl, then C, stops `sleep 60`.
   - Swiping scrolls, the buttons and menu work by touch, and sound starts.

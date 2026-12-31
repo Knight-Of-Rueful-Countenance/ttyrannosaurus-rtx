@@ -29,6 +29,7 @@ arboard = { version = "3", default-features = false }
 
 # For the version that runs in a web page. See web/README.md.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "24", features = ["webgl"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"

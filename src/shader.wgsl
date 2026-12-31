@@ -277,7 +277,13 @@ fn env_refl(rd: vec3f) -> vec3f {
 
 @group(1) @binding(0) var t_col: texture_2d<f32>;
 @group(1) @binding(1) var t_nrm: texture_2d<f32>;
-@group(1) @binding(2) var t_dep: texture_depth_2d;
+@group(1) @binding(2) var t_dep: texture_2d<f32>;
+@group(1) @binding(6) var near: sampler;
+
+// WebGL can neither load from a texture_depth_2d, nor read depth at all without a sampler that does not blend.
+fn depth_at(px: vec2i) -> f32 {
+  return textureSampleLevel(t_dep, near, (vec2f(px) + 0.5) / g.res.xy, 0.0).x;
+}
 
 fn unproject(uv: vec2f, d: f32) -> vec3f {
   let h = g.inv * vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
@@ -312,7 +318,7 @@ fn march(ro: vec3f, rd: vec3f) -> Hit {
     let uv = vec2f(c.x, -c.y) / c.w * 0.5 + 0.5;
     if (any(uv < vec2f(0.0)) || any(uv >= vec2f(1.0))) { break; }
     let px = vec2i(uv * g.res.xy);
-    let sd = lin(textureLoad(t_dep, px, 0));
+    let sd = lin(depth_at(px));
     let diff = c.w - sd;
     if (diff > 0.012 && diff < 0.26 + dt) {
       h.ok = true; h.px = px; h.pos = p - rd * dt * 0.5;
@@ -386,7 +392,7 @@ fn path(px0: vec2i, p0: vec3f, v0: vec3f) -> vec3f {
 
 @fragment fn fs_light(i: FOut) -> @location(0) vec4f {
   let px = vec2i(i.pos.xy);
-  let d = textureLoad(t_dep, px, 0);
+  let d = depth_at(px);
   let far = unproject(i.uv, 1.0);
   let v = normalize(far - g.cam.xyz);
   if (d >= 1.0) {

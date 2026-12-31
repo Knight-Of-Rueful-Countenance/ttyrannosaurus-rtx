@@ -88,6 +88,7 @@ pub struct Gpu {
     l_light: wgpu::BindGroupLayout,
     l_tex: wgpu::BindGroupLayout,
     samp: wgpu::Sampler,
+    near: wgpu::Sampler,
     targets: Option<Targets>,
 }
 
@@ -102,11 +103,18 @@ fn buffer(d: &wgpu::Device, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffe
 
 impl Gpu {
     pub async fn new(adapter: &wgpu::Adapter, out: wgpu::TextureFormat) -> Result<Self, String> {
+        let info = adapter.get_info();
+        // The WebGL that browsers fall back to can do less, but still enough.
+        let limits = if cfg!(target_arch = "wasm32") && info.backend == wgpu::Backend::Gl {
+            wgpu::Limits::downlevel_webgl2_defaults()
+        } else {
+            wgpu::Limits::default()
+        };
         let (device, queue) = adapter.request_device(
             &wgpu::DeviceDescriptor {
                 label: None,
                 required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
+                required_limits: limits.using_resolution(adapter.limits()),
                 memory_hints: Default::default(),
             },
             None,
@@ -115,15 +123,11 @@ impl Gpu {
         .map_err(|e| e.to_string())?;
         let sh = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
 
-        let tex = |b: u32, depth: bool, filterable: bool| wgpu::BindGroupLayoutEntry {
+        let tex = |b: u32, filterable: bool| wgpu::BindGroupLayoutEntry {
             binding: b,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Texture {
-                sample_type: if depth {
-                    wgpu::TextureSampleType::Depth
-                } else {
-                    wgpu::TextureSampleType::Float { filterable }
-                },
+                sample_type: wgpu::TextureSampleType::Float { filterable },
                 view_dimension: wgpu::TextureViewDimension::D2,
                 multisampled: false,
             },
@@ -142,16 +146,17 @@ impl Gpu {
             },
             count: None,
         }]);
-        let l_light = layout(&[tex(0, false, false), tex(1, false, false), tex(2, true, false)]);
+        let sampler = |binding, how| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(how),
+            count: None,
+        };
+        let l_light = layout(&[tex(0, false), tex(1, false), tex(2, false), sampler(6, wgpu::SamplerBindingType::NonFiltering)]);
         let l_tex = layout(&[
-            tex(3, false, true),
-            tex(4, false, true),
-            wgpu::BindGroupLayoutEntry {
-                binding: 5,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
+            tex(3, true),
+            tex(4, true),
+            sampler(5, wgpu::SamplerBindingType::Filtering),
         ]);
 
         let pipe = |vs: &str, fs: &str, groups: &[&wgpu::BindGroupLayout], vb: &[wgpu::VertexBufferLayout], fmts: &[wgpu::TextureFormat], depth: bool, add: bool| {
@@ -240,14 +245,16 @@ impl Gpu {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        // The default is not to blend anything.
+        let near = device.create_sampler(&Default::default());
         Ok(Gpu {
             vbuf: buffer(&device, 0, wgpu::BufferUsages::VERTEX),
             ibuf: buffer(&device, 0, wgpu::BufferUsages::INDEX),
             inst: buffer(&device, 0, wgpu::BufferUsages::VERTEX),
-            info: adapter.get_info(),
+            info,
             uploaded: 0,
             targets: None,
-            device, queue, bg0, ubuf, mesh_p, light_p, bright_p, h_p, v_p, post_p, l_light, l_tex, samp,
+            device, queue, bg0, ubuf, mesh_p, light_p, bright_p, h_p, v_p, post_p, l_light, l_tex, samp, near,
         })
     }
 
@@ -291,7 +298,12 @@ impl Gpu {
             bg_light: self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
                 layout: &self.l_light,
-                entries: &[view(0, &col), view(1, &nrm), view(2, &dep)],
+                entries: &[
+                    view(0, &col),
+                    view(1, &nrm),
+                    view(2, &dep),
+                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&self.near) },
+                ],
             }),
             bg_bright: pair(&hdr, &hdr),
             bg_h: pair(&b1, &b1),
