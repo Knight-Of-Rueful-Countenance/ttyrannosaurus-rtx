@@ -1,18 +1,27 @@
 //! TTYrannosaurus RTX: a terminal emulator where every character is a 3D object.
+// The web version has no command line, consoles or files, so the parts about those go unused.
+#![cfg_attr(target_arch = "wasm32", allow(dead_code, unused_imports))]
 mod audio;
+mod clip;
 mod console;
 mod gpu;
+#[cfg(not(target_arch = "wasm32"))]
 mod headless;
 mod league;
 mod mesh;
 mod meta;
 mod music;
+mod pty;
 mod resync;
 mod select;
 mod sim;
+#[cfg(not(target_arch = "wasm32"))]
 mod sixel;
+#[cfg(not(target_arch = "wasm32"))]
 mod tab;
 mod term;
+#[cfg(target_arch = "wasm32")]
+mod web;
 
 use audio::Audio;
 use gpu::{Gpu, QUALITY};
@@ -21,7 +30,7 @@ use meta::Meta;
 use select::Selection;
 use sim::{Action, Hint, Panel, Sim, ACTIONS, MATERIALS};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 use term::Term;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
@@ -29,6 +38,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowId};
 
+#[cfg(not(target_arch = "wasm32"))]
 const HELP: &str = "TTYrannosaurus RTX - a terminal emulator where every character is a 3D object
 
 usage: trtx [options] [-- shell args...]
@@ -68,6 +78,7 @@ pub struct Opts {
     shell: Vec<String>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn parse_args() -> Result<Opts, String> {
     let mut o = Opts {
         quality: None,
@@ -142,8 +153,7 @@ pub struct Core {
     dirty: bool,
     /// What was on the line when the current command was started.
     prompt: Option<String>,
-    /// Kept open once used: on Linux, copied text disappears with the program's clipboard handle.
-    clipboard: Option<arboard::Clipboard>,
+    clipboard: clip::Clip,
     pub selection: Option<Selection>,
     /// The mouse button is down, and choosing text.
     dragging: bool,
@@ -158,13 +168,6 @@ fn command<'a>(line: &'a str, prompt: Option<&str>) -> &'a str {
     // First prompt terminator wins, so redirects later in the line are left alone.
     let usual = || ["❯ ", "> ", "$ ", "# ", "% ", ">"].iter().find_map(|m| line.split_once(m).map(|x| x.1));
     after.or_else(usual).unwrap_or(line).trim()
-}
-
-fn clipboard(c: &mut Option<arboard::Clipboard>) -> Option<&mut arboard::Clipboard> {
-    if c.is_none() {
-        *c = arboard::Clipboard::new().ok();
-    }
-    c.as_mut()
 }
 
 /// What a key press means to an open menu.
@@ -200,7 +203,7 @@ impl Core {
         }
         sim.calm = o.calm;
         let audio = if o.script.is_some() { Audio::silent() } else { Audio::new(o.mute, o.music) };
-        Ok(Core { term: Term::spawn(&o.shell, rows, cols)?, sim, lib, audio, scroll: 0, quality: 0, dirty: true, prompt: None, clipboard: None, selection: None, dragging: false, clicked: None })
+        Ok(Core { term: Term::spawn(&o.shell, rows, cols)?, sim, lib, audio, scroll: 0, quality: 0, dirty: true, prompt: None, clipboard: Default::default(), selection: None, dragging: false, clicked: None })
     }
 
     /// Line under the cursor, i.e. what is about to be executed, and the part of it before the cursor.
@@ -304,12 +307,12 @@ impl Core {
                 let some = self.selection.as_ref().map(|s| s.text.clone()).filter(|t| !t.is_empty());
                 let said = if some.is_some() { "COPIED" } else { "COPIED THE LOT" };
                 let text = some.unwrap_or_else(|| self.term.parser.screen().contents());
-                if clipboard(&mut self.clipboard).is_some_and(|c| c.set_text(text).is_ok()) {
+                if self.clipboard.set(text) {
                     sim.popup(said, white);
                 }
             }
             Action::Paste => {
-                if let Some(t) = clipboard(&mut self.clipboard).and_then(|c| c.get_text().ok()) {
+                if let Some(t) = self.clipboard.get() {
                     self.paste(&t);
                 }
             }
@@ -518,6 +521,9 @@ fn fps_joke(fps: f32) -> &'static str {
 }
 
 pub fn default_quality(info: &wgpu::AdapterInfo) -> usize {
+    if cfg!(target_arch = "wasm32") {
+        return 1;
+    }
     match info.device_type {
         _ if info.name.contains("5090") => 4,
         wgpu::DeviceType::DiscreteGpu => 2,
@@ -531,7 +537,12 @@ struct Win {
     cfg: wgpu::SurfaceConfiguration,
     gpu: Gpu,
     core: Core,
+    cell: f32,
 }
+
+/// Where a window that is still starting up will appear. Only browsers make us wait for it.
+#[cfg(target_arch = "wasm32")]
+type Slot = std::rc::Rc<std::cell::RefCell<Option<Result<Win, String>>>>;
 
 struct App {
     opts: Opts,
@@ -546,27 +557,26 @@ struct App {
     last: Instant,
     fps: f32,
     occluded: bool,
+    #[cfg(target_arch = "wasm32")]
+    soon: Slot,
 }
 
-impl App {
-    fn open(&mut self, el: &ActiveEventLoop) -> Result<Win, String> {
-        let attrs = Window::default_attributes()
-            .with_title("TTYrannosaurus RTX")
-            .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 760.0));
-        let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
+impl Win {
+    async fn new(window: Arc<Window>, opts: Opts) -> Result<Win, String> {
         let size = window.inner_size();
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
         let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: Some(&surface),
             force_fallback_adapter: false,
-        }))
+        })
+        .await
         .ok_or("no GPU found. A 5090 would help.")?;
         let caps = surface.get_capabilities(&adapter);
         // The post shader does its own gamma, so avoid sRGB formats.
         let format = caps.formats.iter().copied().find(|f| !f.is_srgb()).ok_or("no usable surface format")?;
-        let gpu = Gpu::new(&adapter, format)?;
+        let gpu = Gpu::new(&adapter, format).await?;
         let cfg = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -578,13 +588,78 @@ impl App {
             desired_maximum_frame_latency: 1,
         };
         surface.configure(&gpu.device, &cfg);
-        let quality = self.opts.quality.unwrap_or_else(|| default_quality(&gpu.info));
-        self.cell = self.opts.cell * window.scale_factor() as f32;
-        let mut core = Core::new(&Opts { cell: self.cell, ..std::mem::replace(&mut self.opts, blank()) }, cfg.width, cfg.height)?;
+        let quality = opts.quality.unwrap_or_else(|| default_quality(&gpu.info));
+        let cell = opts.cell * window.scale_factor() as f32;
+        let mut core = Core::new(&Opts { cell, ..opts }, cfg.width, cfg.height)?;
         core.quality = quality;
+        // Browsers keep most of Ctrl+Shift for themselves, just like terminals do.
+        core.sim.in_tab = cfg!(target_arch = "wasm32");
         core.sim.popup("TTYRANNOSAURUS RTX", [0.2, 1.0, 0.35]);
         window.set_title(&format!("TTYrannosaurus RTX  |  {}", gpu.info.name));
-        Ok(Win { window, surface, cfg, gpu, core })
+        Ok(Win { window, surface, cfg, gpu, core, cell })
+    }
+}
+
+impl App {
+    fn open(&mut self, el: &ActiveEventLoop) -> Result<(), String> {
+        let attrs = Window::default_attributes().with_title("TTYrannosaurus RTX");
+        #[cfg(not(target_arch = "wasm32"))]
+        let attrs = attrs.with_inner_size(winit::dpi::LogicalSize::new(1280.0, 760.0));
+        #[cfg(target_arch = "wasm32")]
+        let attrs = winit::platform::web::WindowAttributesExtWebSys::with_canvas(attrs, web::canvas());
+        let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
+        let win = Win::new(window, std::mem::replace(&mut self.opts, blank()));
+        #[cfg(not(target_arch = "wasm32"))]
+        self.start(pollster::block_on(win)?);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let soon = self.soon.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let win = win.await;
+                if let Ok(w) = &win {
+                    w.window.request_redraw();
+                }
+                *soon.borrow_mut() = Some(win);
+            });
+        }
+        Ok(())
+    }
+
+    fn start(&mut self, w: Win) {
+        self.cell = w.cell;
+        self.last = Instant::now();
+        self.win = Some(w);
+    }
+
+    /// Pick up the window once it is ready, and anything the browser has fetched since.
+    #[cfg(target_arch = "wasm32")]
+    fn collect(&mut self) {
+        let arrived = self.soon.borrow_mut().take();
+        match arrived {
+            Some(Ok(w)) => {
+                let size = w.window.inner_size();
+                self.start(w);
+                self.resized(size);
+                web::ready();
+            }
+            Some(Err(e)) => web::fail(&e),
+            None => {}
+        }
+        if let (Some(w), Some(t)) = (&mut self.win, web::take_pasted()) {
+            w.core.paste(&t);
+        }
+    }
+
+    fn resized(&mut self, s: winit::dpi::PhysicalSize<u32>) {
+        if s.width == 0 || s.height == 0 {
+            return;
+        }
+        if let Some(w) = &mut self.win {
+            (w.cfg.width, w.cfg.height) = (s.width, s.height);
+            w.surface.configure(&w.gpu.device, &w.cfg);
+            w.core.sim.earthquake(0.5);
+        }
+        self.regrid();
     }
 
     fn regrid(&mut self) {
@@ -595,6 +670,8 @@ impl App {
     }
 
     fn draw(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        self.collect();
         let dt = self.last.elapsed().as_secs_f32();
         self.last = Instant::now();
         self.fps += (1.0 / dt.max(1e-3) - self.fps) * 0.08;
@@ -602,11 +679,17 @@ impl App {
         w.core.sim.hud = format!("{} {:.0} FPS {}", QUALITY[w.core.quality].name, self.fps, fps_joke(self.fps));
         w.core.sim.add_meta_hud();
         w.core.tick(dt);
+        #[cfg(not(target_arch = "wasm32"))]
         if self.occluded || w.window.is_minimized() == Some(true) {
             std::thread::sleep(Duration::from_millis(50));
             return;
         }
         self.slow = if self.fps < 20.0 && w.core.quality > 0 { self.slow + dt } else { 0.0 };
+        // Browsers will not say what the GPU is, so start in the middle and find out.
+        if cfg!(target_arch = "wasm32") && self.slow > 2.5 {
+            (w.core.quality, self.slow, self.fps) = (w.core.quality - 1, 0.0, 30.0);
+            w.core.sim.popup(QUALITY[w.core.quality].name, [1.0, 0.7, 0.1]);
+        }
         if self.slow > 5.0 {
             w.core.sim.hint(Hint::Quality);
         }
@@ -638,6 +721,22 @@ impl App {
             }
         }
         let Some(w) = &mut self.win else { return };
+        #[cfg(target_arch = "wasm32")]
+        {
+            w.core.audio.wake();
+            if let (Key::Character(s), true, false) = (&e.logical_key, w.core.sim.is_open(Panel::Menu), ctrl) {
+                let c = s.chars().next().unwrap_or(' ').to_ascii_uppercase();
+                if let Some(a) = w.core.sim.menu_letter(c) {
+                    return w.core.act(a);
+                }
+            }
+            match e.logical_key {
+                Key::Named(NamedKey::F1) => return w.core.act(Action::Menu),
+                Key::Named(NamedKey::F2) => return w.core.act(Action::Dismiss),
+                Key::Character(ref s) if ctrl && s.eq_ignore_ascii_case("c") && w.core.copy_selected() => return,
+                _ => {}
+            }
+        }
         let app = w.core.term.parser.screen().application_cursor();
         if let Some(b) = encode(&e.logical_key, e.text.as_deref(), self.mods, app) {
             let ui = match &e.logical_key {
@@ -734,7 +833,7 @@ impl ApplicationHandler for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.win.is_none() {
             match self.open(el) {
-                Ok(w) => self.win = Some(w),
+                Ok(()) => {}
                 Err(e) => {
                     self.error = Some(e);
                     el.exit();
@@ -774,6 +873,8 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 if let Some(w) = &mut self.win {
+                    #[cfg(target_arch = "wasm32")]
+                    w.core.audio.wake();
                     match state {
                         ElementState::Pressed => w.core.mouse_down(),
                         ElementState::Released => w.core.mouse_up(),
@@ -794,14 +895,7 @@ impl ApplicationHandler for App {
                     w.core.wheel(lines);
                 }
             }
-            WindowEvent::Resized(s) if s.width > 0 && s.height > 0 => {
-                if let Some(w) = &mut self.win {
-                    (w.cfg.width, w.cfg.height) = (s.width, s.height);
-                    w.surface.configure(&w.gpu.device, &w.cfg);
-                    w.core.sim.earthquake(0.5);
-                }
-                self.regrid();
-            }
+            WindowEvent::Resized(s) => self.resized(s),
             WindowEvent::RedrawRequested => self.draw(),
             _ => {}
         }
@@ -822,6 +916,7 @@ impl ApplicationHandler for App {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
     if let [_, flag, pid] = &args[..] {
@@ -844,9 +939,25 @@ fn run() -> Result<(), String> {
     result
 }
 
+/// The page loads us and this is called straight away.
+#[cfg(target_arch = "wasm32")]
+fn run() -> Result<(), String> {
+    if !web::in_page() {
+        return Ok(());
+    }
+    std::panic::set_hook(Box::new(|p| web::fail(&p.to_string())));
+    let r = window(blank());
+    if let Err(e) = &r {
+        web::fail(e);
+    }
+    r
+}
+
 fn window(opts: Opts) -> Result<(), String> {
     let el = EventLoop::new().map_err(|e| e.to_string())?;
-    el.set_control_flow(ControlFlow::Poll);
+    // Browsers call us once per frame anyway.
+    el.set_control_flow(if cfg!(target_arch = "wasm32") { ControlFlow::Wait } else { ControlFlow::Poll });
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
     let mut app = App {
         cell: opts.cell,
         opts,
@@ -858,9 +969,19 @@ fn window(opts: Opts) -> Result<(), String> {
         last: Instant::now(),
         fps: 60.0,
         occluded: false,
+        #[cfg(target_arch = "wasm32")]
+        soon: Default::default(),
     };
-    el.run_app(&mut app).map_err(|e| e.to_string())?;
-    app.error.map_or(Ok(()), Err)
+    #[cfg(target_arch = "wasm32")]
+    {
+        winit::platform::web::EventLoopExtWebSys::spawn_app(el, app);
+        Ok(())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        el.run_app(&mut app).map_err(|e| e.to_string())?;
+        app.error.map_or(Ok(()), Err)
+    }
 }
 
 fn main() {

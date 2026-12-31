@@ -317,8 +317,11 @@ fn epic() -> Canvas {
 
 /// Renders the three stems, normalised together so the full mix peaks just below full scale.
 pub fn render() -> [Stem; 3] {
-    let jobs = [bed as fn() -> Canvas, drive, epic].map(std::thread::spawn);
-    let stems = jobs.map(|j| j.join().expect("the orchestra walked out"));
+    let parts = [bed as fn() -> Canvas, drive, epic];
+    #[cfg(not(target_arch = "wasm32"))]
+    let stems = parts.map(std::thread::spawn).map(|j| j.join().expect("the orchestra walked out"));
+    #[cfg(target_arch = "wasm32")]
+    let stems = parts.map(|play| play());
     let n = stems[0].l.len();
     let peak = (0..n).fold(0.01f32, |p, i| {
         let (l, r) = stems.iter().fold((0.0, 0.0), |a, s| (a.0 + s.l[i], a.1 + s.r[i]));

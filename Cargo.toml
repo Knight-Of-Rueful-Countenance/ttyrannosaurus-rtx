@@ -13,16 +13,27 @@ path = "src/main.rs"
 [dependencies]
 wgpu = "24"
 winit = "0.30"
-portable-pty = "0.9"
 vt100 = "0.16"
 ttf-parser = "0.25"
 lyon_tessellation = "1"
 glam = { version = "0.29", features = ["bytemuck"] }
 bytemuck = { version = "1", features = ["derive"] }
-pollster = "0.4"
+web-time = "1"
 cpal = "0.15"
-arboard = { version = "3", default-features = false }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+portable-pty = "0.9"
+pollster = "0.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
+arboard = { version = "3", default-features = false }
+
+# For the version that runs in a web page. See web/README.md.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement"] }
+cpal = { version = "0.15", features = ["wasm-bindgen"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

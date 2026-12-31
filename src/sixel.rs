@@ -639,7 +639,7 @@ mod host {
             ..Default::default()
         }))
         .ok_or("no GPU found. A 5090 would help.")?;
-        let mut gpu = Gpu::new(&adapter, Offscreen::FORMAT)?;
+        let mut gpu = pollster::block_on(Gpu::new(&adapter, Offscreen::FORMAT))?;
         let mut log = match std::env::var("TRTX_SIXEL_LOG") {
             Ok(p) => Some(File::create(&p).map_err(|e| format!("{p}: {e}"))?),
             Err(_) => None,

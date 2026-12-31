@@ -107,8 +107,8 @@ const HINTS: [&str; 5] = [
     "YOU OWN SEVERAL THINGS. CTRL+SHIFT+I TO CHOOSE WHAT TO WEAR",
 ];
 
-/// Opens the menu in --sixel mode. Linux terminals tend to keep F1 for their own help.
-const TAB_MENU: &str = if cfg!(windows) { "F1" } else { "F12" };
+/// Opens the menu in --sixel mode, and in browsers. Linux terminals tend to keep F1 for their own help.
+const TAB_MENU: &str = if cfg!(any(windows, target_arch = "wasm32")) { "F1" } else { "F12" };
 
 /// Rewrite shortcut hints for tab mode, where the host terminal keeps Ctrl+Shift for itself.
 pub(super) fn keys(in_tab: bool, s: &str) -> String {

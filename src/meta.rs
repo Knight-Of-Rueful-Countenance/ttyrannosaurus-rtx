@@ -4,7 +4,7 @@ use crate::audio::Sfx;
 use crate::league;
 use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub const PULL_COST: u64 = 160;
 pub const REVIVE_COST: u64 = 50;
@@ -304,7 +304,13 @@ fn now() -> (i64, f64) {
     let secs = t.wHour as f64 * 3600.0 + t.wMinute as f64 * 60.0 + t.wSecond as f64;
     (civil(t.wYear as i64, t.wMonth as i64, t.wDay as i64), secs / 86400.0)
 }
-#[cfg(not(windows))]
+#[cfg(target_arch = "wasm32")]
+fn now() -> (i64, f64) {
+    let d = js_sys::Date::new_0();
+    let secs = d.get_hours() as f64 * 3600.0 + d.get_minutes() as f64 * 60.0 + d.get_seconds() as f64;
+    (civil(d.get_full_year() as i64, d.get_month() as i64 + 1, d.get_date() as i64), secs / 86400.0)
+}
+#[cfg(unix)]
 fn now() -> (i64, f64) {
     let s = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let mut t: libc::tm = unsafe { std::mem::zeroed() };
@@ -319,6 +325,35 @@ fn civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
 }
 
+/// On the web there is one save, and it has no path worth mentioning.
+#[cfg(target_arch = "wasm32")]
+pub fn default_path() -> Option<PathBuf> {
+    Some("save".into())
+}
+#[cfg(target_arch = "wasm32")]
+fn read(_: &std::path::Path) -> Option<String> {
+    crate::web::load_save()
+}
+#[cfg(target_arch = "wasm32")]
+fn write(_: &std::path::Path, text: &str) {
+    crate::web::store_save(text);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read(p: &std::path::Path) -> Option<String> {
+    std::fs::read_to_string(p).ok()
+}
+/// Writes beside it and renames, so a crash cannot eat anyone's Comic Sans.
+#[cfg(not(target_arch = "wasm32"))]
+fn write(p: &std::path::Path, text: &str) {
+    let tmp = p.with_extension("tmp");
+    let _ = p.parent().map(std::fs::create_dir_all);
+    if std::fs::write(&tmp, text).is_ok() {
+        let _ = std::fs::rename(&tmp, p);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn default_path() -> Option<PathBuf> {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).or_else(|| {
         std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"))
@@ -330,7 +365,7 @@ impl Meta {
     pub fn load(path: Option<PathBuf>) -> Self {
         let seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
         let mut m = Meta { amber: 2 * PULL_COST, rng: seed, ..Default::default() };
-        if let Some(text) = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()) {
+        if let Some(text) = path.as_ref().and_then(|p| read(p)) {
             m.parse(&text);
             // Saves from before the tutorial belong to people who already found their way around.
             if m.pulls > 0 && !text.contains("tutorial=") {
@@ -439,12 +474,7 @@ impl Meta {
         self.dirty = false;
         self.saved = Some(Instant::now());
         let Some(p) = &self.path else { return };
-        // Write beside it and rename, so a crash cannot eat anyone's Comic Sans.
-        let tmp = p.with_extension("tmp");
-        let _ = p.parent().map(std::fs::create_dir_all);
-        if std::fs::write(&tmp, self.serialize()).is_ok() {
-            let _ = std::fs::rename(&tmp, p);
-        }
+        write(p, &self.serialize());
     }
 
     /// Save on the way out, if there is anything to save.

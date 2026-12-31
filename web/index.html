@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>TTYrannosaurus RTX</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #07050d; overflow: hidden; }
+  #trtx { display: block; width: 100%; height: 100%; outline: none; }
+  #note { position: fixed; inset: 0; display: grid; place-content: center; padding: 2em; text-align: center;
+          font: 18px/1.5 ui-monospace, Consolas, monospace; color: #cde; white-space: pre-line; }
+  #note[hidden] { display: none; }
+</style>
+<canvas id="trtx"></canvas>
+<div id="note">Waking the dinosaur...</div>
+<script type="module" src="trtx-web.js"></script>
+</html>

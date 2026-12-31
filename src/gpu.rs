@@ -101,8 +101,8 @@ fn buffer(d: &wgpu::Device, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffe
 }
 
 impl Gpu {
-    pub fn new(adapter: &wgpu::Adapter, out: wgpu::TextureFormat) -> Result<Self, String> {
-        let (device, queue) = pollster::block_on(adapter.request_device(
+    pub async fn new(adapter: &wgpu::Adapter, out: wgpu::TextureFormat) -> Result<Self, String> {
+        let (device, queue) = adapter.request_device(
             &wgpu::DeviceDescriptor {
                 label: None,
                 required_features: wgpu::Features::empty(),
@@ -110,7 +110,8 @@ impl Gpu {
                 memory_hints: Default::default(),
             },
             None,
-        ))
+        )
+        .await
         .map_err(|e| e.to_string())?;
         let sh = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
 

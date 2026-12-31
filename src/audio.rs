@@ -64,13 +64,29 @@ impl Audio {
         let shared: Arc<Shared> = Default::default();
         shared.muted.store(muted, Relaxed);
         shared.music.store(music, Relaxed);
+        // Browsers want a click or a key before they allow any noise. See `wake`.
+        #[cfg(target_arch = "wasm32")]
+        let stream = None;
+        #[cfg(not(target_arch = "wasm32"))]
         let stream = Self::open(shared.clone());
+        #[cfg(not(target_arch = "wasm32"))]
         if stream.is_some() {
             // The orchestra tunes up in the background; it comes in when it is ready.
             let s = shared.clone();
             std::thread::spawn(move || s.score.set(music::render()));
         }
         Audio { shared, stream, taped: false }
+    }
+
+    /// Called on every click and key: the first one is allowed to make noise.
+    #[cfg(target_arch = "wasm32")]
+    pub fn wake(&mut self) {
+        if self.stream.is_none() {
+            self.stream = Self::open(self.shared.clone());
+            if self.stream.is_some() {
+                crate::web::start_music();
+            }
+        }
     }
 
     /// Flips a switch and returns whether sound is now on.
@@ -88,6 +104,10 @@ impl Audio {
 
     /// Stem levels: strings and choir, ostinato, brass and drums.
     pub fn set_mix(&self, mix: [f32; 3]) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(s) = crate::web::take_score() {
+            let _ = self.shared.score.set(s);
+        }
         for (g, m) in self.shared.gains.iter().zip(mix) {
             g.store(m.to_bits(), Relaxed);
         }

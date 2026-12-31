@@ -1,8 +1,6 @@
 //! The boring part that makes it an actual terminal.
-use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
-use std::io::{Read, Write};
-use std::sync::mpsc::{channel, Receiver};
-use std::time::{Duration, Instant};
+use crate::pty::Pty;
+use web_time::{Duration, Instant};
 
 #[derive(Default)]
 pub struct Bells(pub u32);
@@ -14,10 +12,7 @@ impl vt100::Callbacks for Bells {
 
 pub struct Term {
     pub parser: vt100::Parser<Bells>,
-    master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
-    child: Box<dyn Child + Send + Sync>,
-    rx: Receiver<Vec<u8>>,
+    pty: Pty,
     /// Tail of the previous chunk, so split queries are still recognised.
     tail: Vec<u8>,
     pub rows: u16,
@@ -29,50 +24,11 @@ pub struct Term {
     pending: Option<Vec<u8>>,
 }
 
-fn size(rows: u16, cols: u16) -> PtySize {
-    PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }
-}
-
 impl Term {
     pub fn spawn(shell: &[String], rows: u16, cols: u16) -> Result<Self, String> {
-        let pair = native_pty_system().openpty(size(rows, cols)).map_err(|e| e.to_string())?;
-        let mut cmd = if shell.is_empty() {
-            if cfg!(windows) {
-                let mut c = CommandBuilder::new("powershell.exe");
-                c.arg("-NoLogo");
-                c
-            } else {
-                CommandBuilder::new_default_prog()
-            }
-        } else {
-            let mut c = CommandBuilder::new(&shell[0]);
-            c.args(&shell[1..]);
-            c
-        };
-        if let Ok(d) = std::env::current_dir() {
-            cmd.cwd(d);
-        }
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("COLORTERM", "truecolor");
-        cmd.env("TERM_PROGRAM", "TTYrannosaurusRTX");
-        let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
-        let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
-        let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 65536];
-            while let Ok(n) = reader.read(&mut buf) {
-                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
-                    break;
-                }
-            }
-        });
         Ok(Term {
+            pty: Pty::spawn(shell, rows, cols)?,
             parser: vt100::Parser::new_with_callbacks(rows, cols, 5000, Bells::default()),
-            master: pair.master,
-            writer,
-            child,
-            rx,
             tail: vec![],
             rows,
             cols,
@@ -83,8 +39,7 @@ impl Term {
     }
 
     pub fn write(&mut self, b: &[u8]) {
-        let _ = self.writer.write_all(b);
-        let _ = self.writer.flush();
+        self.pty.write(b);
     }
 
     /// Drain pending output. Returns true if anything arrived.
@@ -92,7 +47,7 @@ impl Term {
         let mut any = false;
         // Bounded so `yes` cannot freeze the dinosaur.
         for _ in 0..64 {
-            let Some(chunk) = self.pending.take().or_else(|| self.rx.try_recv().ok()) else { break };
+            let Some(chunk) = self.pending.take().or_else(|| self.pty.read()) else { break };
             any = true;
             self.last_output = Instant::now();
             let old = self.tail.len();
@@ -114,14 +69,14 @@ impl Term {
         // Once both the window drag and the output have gone quiet, trust the console.
         let quiet = Duration::from_millis(120);
         if self.resized.is_some_and(|t| t.elapsed() > quiet) && self.last_output.elapsed() > quiet {
-            if self.parser.screen().alternate_screen() {
+            if cfg!(target_arch = "wasm32") || self.parser.screen().alternate_screen() {
                 self.resized = None;
             } else {
-                let paint = self.child.process_id().and_then(crate::resync::snapshot);
+                let paint = self.pty.snapshot();
                 // Anything printed meanwhile may be in the snapshot and in the pipe. Applying both
                 // would duplicate it, so give the pipe a moment to catch up and retry if it moved.
                 std::thread::sleep(Duration::from_millis(30));
-                self.pending = self.rx.try_recv().ok();
+                self.pending = self.pty.read();
                 if self.pending.is_none() {
                     self.resized = None;
                     if let Some(p) = paint {
@@ -145,17 +100,11 @@ impl Term {
             self.resized = Some(Instant::now());
             (self.rows, self.cols) = (rows, cols);
             self.parser.screen_mut().set_size(rows, cols);
-            let _ = self.master.resize(size(rows, cols));
+            self.pty.resize(rows, cols);
         }
     }
 
     pub fn exited(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(Some(_)))
-    }
-}
-
-impl Drop for Term {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
+        self.pty.exited()
     }
 }

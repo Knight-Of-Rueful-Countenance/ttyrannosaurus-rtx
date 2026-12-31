@@ -79,7 +79,7 @@ pub fn run(o: Opts) -> Result<(), String> {
         ..Default::default()
     }))
     .ok_or("no GPU found")?;
-    let mut gpu = Gpu::new(&adapter, Offscreen::FORMAT)?;
+    let mut gpu = pollster::block_on(Gpu::new(&adapter, Offscreen::FORMAT))?;
     println!("adapter: {} ({:?}, {:?})", gpu.info.name, gpu.info.device_type, gpu.info.backend);
     let mut core = Core::new(&o, w, h)?;
     core.quality = o.quality.unwrap_or_else(|| default_quality(&gpu.info));
