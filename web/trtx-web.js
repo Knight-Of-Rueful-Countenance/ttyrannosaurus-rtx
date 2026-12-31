@@ -1,5 +1,5 @@
 // The page's half of src/web.rs: plugs a Linux, a clipboard, a save and an orchestra into the terminal.
-import init, { shell_output, pasted, music_ready } from "./trtx.js";
+import init, { shell_output, pasted, toast, music_ready } from "./trtx.js";
 
 const note = document.getElementById("note");
 const canvas = document.getElementById("trtx");
@@ -12,9 +12,51 @@ let failed = false;
 function startShell() {
   say("Starting a real Linux in your browser...\r\n");
   shell = new Worker("shell-worker.js", { type: "module" });
-  shell.onmessage = e => e.data.error ? say(`\r\nLinux went extinct: ${e.data.error}\r\n`) : shell_output(e.data);
+  shell.onmessage = ({ data: d }) => {
+    if (d instanceof Uint8Array) shell_output(d);
+    else if (d.error) say(`\r\nLinux went extinct: ${d.error}\r\n`);
+    else if (d.pick) pick(d.pick);
+    else if (d.arrived) toast(d.arrived.length === 1 ? `${d.arrived[0]} IS IN ~/files` : `${d.arrived.length} FILES ARE IN ~/files`);
+    else if (d.save) save(d.save, d.data);
+  };
   shell.onerror = e => say(`\r\nLinux went extinct: ${e.message}\r\n`);
   shell.postMessage({ size });
+}
+
+const HEAVY = 200e6;
+
+/** Files from the visitor's computer, on their way to ~/files. `who` is waiting for them in Linux, if anybody is. */
+async function carry(list, who) {
+  const files = [];
+  for (const f of list) {
+    if (f.size > HEAVY) {
+      toast(`${f.name} IS TOO HEAVY FOR A PTERODACTYL`);
+      continue;
+    }
+    // Folders look like files until somebody opens them.
+    const data = await f.arrayBuffer().catch(() => null);
+    if (data) files.push({ name: f.name, data: new Uint8Array(data) });
+    else toast("NO FOLDERS. ZIP IT FIRST.");
+  }
+  shell?.postMessage({ files, who }, files.map(f => f.data.buffer));
+}
+
+function pick(who) {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.multiple = true;
+  input.onchange = () => { carry(input.files, who); canvas.focus(); };
+  input.oncancel = () => { carry([], who); canvas.focus(); };
+  // Only allowed shortly after a key or a click, such as the Enter after `upload`.
+  try { input.showPicker(); } catch { shell.postMessage({ refused: who }); }
+}
+
+function save(name, data) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([data]));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
 
 function copyTheOldWay(text) {
@@ -72,6 +114,18 @@ addEventListener("paste", e => {
   const t = e.clipboardData?.getData("text");
   if (t) pasted(t);
   e.preventDefault();
+});
+const carrying = e => e.dataTransfer?.types.includes("Files");
+addEventListener("dragover", e => {
+  e.preventDefault();
+  document.body.classList.toggle("drop", carrying(e));
+});
+addEventListener("dragleave", e => e.relatedTarget || document.body.classList.remove("drop"));
+addEventListener("drop", e => {
+  e.preventDefault();
+  document.body.classList.remove("drop");
+  if (carrying(e)) carry([...e.dataTransfer.files]);
+  canvas.focus();
 });
 addEventListener("contextmenu", e => e.preventDefault());
 

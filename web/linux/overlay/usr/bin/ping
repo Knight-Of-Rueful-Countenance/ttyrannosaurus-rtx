@@ -16,8 +16,7 @@ host=${host%%/*}
 [ "$count" -ge 1 ] 2> /dev/null || { echo "ping: count what?" >&2; exit 2; }
 [ "$count" -le 20 ] || count=20
 
-me=/run/ping.$$
-: > $me
+. /usr/lib/ask-page
 sent=0 got=0 min=999999 max=0 sum=0
 finish() {
 	rm -f $me
@@ -33,11 +32,7 @@ echo "PING $host by pterodactyl (it times a web request, as browsers cannot real
 while [ $sent -lt $count ]; do
 	[ $sent -eq 0 ] || sleep 1
 	sent=$((sent + 1))
-	: > $me
-	echo "ping $$ $sent $host" > /dev/ttyS1
-	waited=0
-	until [ -s $me ] || [ $waited -ge 600 ]; do usleep 10000; waited=$((waited + 1)); done
-	read -r answer < $me
+	ask ping "$sent $host" 6
 	case "$answer" in
 		[0-9]*)
 			got=$((got + 1)) sum=$((sum + answer))

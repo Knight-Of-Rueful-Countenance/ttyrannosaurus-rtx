@@ -1,15 +1,19 @@
 #!/bin/sh
-# The second serial cable goes to the page. It sends the size of the terminal, as rows and columns, and answers to
-# /usr/bin/ping, as: pong, whose, answer.
+# The second serial cable goes to the page, which sends:
+#   rows cols            the size of the terminal
+#   new name             a file has arrived in ~/files
+#   pong whose answer    in reply to something in /usr/lib/ask-page
 exec 0<>/dev/ttyS1 1>&0
 stty -echo
 echo ready
-while read -r a b c; do
-	if [ "$a" = pong ]; then
-		# Files, because nobody may be waiting any more.
-		[ ! -e "/run/ping.$b" ] || echo "$c" >> "/run/ping.$b"
-	else
-		stty -F /dev/ttyS0 rows "$a" cols "$b"
-		: > /run/fitted
-	fi
+while read -r a b; do
+	case "$a" in
+		# Files from elsewhere come without permissions, and are often programs.
+		new) chmod +x "/root/files/$b" ;;
+		# Written to files, because nobody may be waiting any more.
+		pong) [ ! -e "/run/ask.${b%% *}" ] || echo "${b#* }" >> "/run/ask.${b%% *}" ;;
+		*)
+			stty -F /dev/ttyS0 rows "$a" cols "$b"
+			: > /run/fitted ;;
+	esac
 done

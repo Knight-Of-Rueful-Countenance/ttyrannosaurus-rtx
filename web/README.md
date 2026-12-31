@@ -24,3 +24,15 @@ Needs `rustup target add wasm32-unknown-unknown` and the `wasm-bindgen` program,
 Linux, BusyBox, git and others in the image are GPL: whoever hands out the image has to offer its source too. So
 **every release of `trtx-web.zip` needs `trtx-web-linux-source.tar`, from the same build, on the same GitHub release.**
 The licence file in the zip points there.
+
+What to test once it is on itch.io is in [RELEASING.md](../release/RELEASING.md).
+
+## Files in and out
+
+`~/files` is a folder shared with the page: v86's 9p file system, plugged in as a virtio card. Files dropped on the
+page, or picked with `upload`, land there and are made executable. `download` leaves a copy there for the page to save,
+packing folders first. The second serial cable carries the requests: see `overlay/etc/fit`, `overlay/usr/lib/ask-page`
+and `shell-worker.js`. Everything stays on the visitor's computer.
+
+Programs that people bring must be for 32-bit x86 Linux (i686) and statically linked, or built with musl. Scripts for
+`sh` and `lua` work too.

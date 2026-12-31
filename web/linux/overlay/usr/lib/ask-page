@@ -1,0 +1,10 @@
+# For scripts that want something from the web page: ask <what> <about> <seconds>. Leaves the reply in $answer.
+me=/run/ask.$$
+ask() {
+	: > $me
+	echo "$1 $$ $2" > /dev/ttyS1
+	waited=0
+	until [ -s $me ] || [ $waited -ge $(($3 * 50)) ]; do usleep 20000; waited=$((waited + 1)); done
+	answer=
+	read -r answer < $me
+}

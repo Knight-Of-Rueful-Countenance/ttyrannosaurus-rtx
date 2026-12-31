@@ -646,8 +646,11 @@ impl App {
             Some(Err(e)) => web::fail(&e),
             None => {}
         }
-        if let (Some(w), Some(t)) = (&mut self.win, web::take_pasted()) {
-            w.core.paste(&t);
+        if let Some(w) = &mut self.win {
+            w.core.sim.meta.toasts.extend(web::take_toasts());
+            if let Some(t) = web::take_pasted() {
+                w.core.paste(&t);
+            }
         }
     }
 

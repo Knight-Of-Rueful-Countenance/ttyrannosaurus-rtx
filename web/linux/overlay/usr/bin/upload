@@ -1,0 +1,13 @@
+#!/bin/sh
+# Brings files in from the computer that the browser runs on. Dropping them on the page does the same.
+. /usr/lib/ask-page
+trap 'rm -f $me; exit 130' INT TERM
+echo "Pick some files. They will be in ~/files."
+ask upload now 600
+rm -f $me
+case "$answer" in
+	[1-9]*) echo "$answer arrived:"; ls -lt /root/files | sed 1d | head -n "$answer" ;;
+	none) echo "Nothing picked." ;;
+	blocked) echo "The browser will not open its window for us. Drop the files on the page instead." >&2; exit 1 ;;
+	*) echo "upload: gave up waiting" >&2; exit 1 ;;
+esac

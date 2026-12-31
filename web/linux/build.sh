@@ -45,8 +45,10 @@ if [ "$1" = --source ]; then
 fi
 # Buildroot does not notice changes in these by itself.
 [ ! -d output/target ] || cmp -s external/linux.config output/last.config || mk linux-dirclean
+[ ! -d output/target ] || cmp -s external/busybox.config output/last-busybox.config || mk busybox-dirclean
 mk
 cp external/linux.config output/last.config
+cp external/busybox.config output/last-busybox.config
 mkdir -p "$ROOT/target/web-cache"
 cp output/images/bzImage "$ROOT/target/web-cache/linux.bin"
 ls -l "$ROOT/target/web-cache/linux.bin"

@@ -16,6 +16,44 @@
 4. GitHub Actions tests, builds and leaves a **draft** release. Do not make the release by hand first. The "Source code" files are GitHub's own and cannot be removed. Download its zip and `.tar.gz`, play them, then publish.
 5. Upload those same files to itch.io and write a short devlog.
 
+## The web version on itch.io
+
+The real page is already public, so test on a second, throwaway project that stays a draft. itch.io runs the game in a frame on
+another domain, which can forbid things that work on localhost.
+
+Uploading:
+
+- [ ] Set "Kind of project" to HTML. The real page says Downloadable, and needs the same change when this goes live.
+  Check that the Windows and Linux downloads are still offered there.
+- [ ] Upload `target/trtx-web.zip` and tick "This file will be played in the browser".
+- [ ] Put `trtx-web-linux-source.tar` from the same build on the matching GitHub release. The licences require it.
+- [ ] Choose a frame size where the text is readable, and turn on the fullscreen button.
+
+Most likely to be blocked by the frame:
+
+- [ ] `ping example.com` gives times, not "no answer".
+- [ ] `upload` opens the file picker, and the file shows up in `~/files`.
+- [ ] Dropping a file on the page works too.
+- [ ] `download README.txt` saves a file.
+- [ ] Copy and paste work, both ways.
+- [ ] Amber and skins are still there after a reload.
+
+Everything else:
+
+- [ ] It starts, and the Linux prompt appears. Note how long the first visit takes: about 9 MB has to download.
+- [ ] Typing works straight away or after one click, and the arrow keys and space do not scroll the itch.io page.
+- [ ] F1 opens the menu, F2 dismisses, and Ctrl+C stops `sleep 60`.
+- [ ] Sound starts at the first key or click, and the music a few seconds later.
+- [ ] Fullscreen fills the screen and the text fits it, going in and coming out.
+- [ ] `invaders`, `sl`, `clear`, a command that does not exist, and `git push --force` in `extinction` look right.
+- [ ] The frame rate is fine with the itch.io page around it.
+
+Never tried anywhere yet:
+
+- [ ] Chrome, Firefox and Safari. Only Edge has been tested. A browser without WebGPU should get a clear message.
+- [ ] A phone. If it is no use there, leave "Mobile friendly" off.
+- [ ] A computer with a real graphics card.
+
 ## The itch.io page
 
 | Setting | Value |

@@ -44,24 +44,54 @@ const start = linux => {
   });
 
   // The second cable. overlay/etc/fit says when it is listening: no shell starts before it knows the size.
-  // After that, only ping has anything to ask.
+  // After that, it carries questions from the scripts that use overlay/usr/lib/ask-page.
   pc.add_listener("serial1-output-byte", b => {
     if (b !== 10) {
-      said = (said + String.fromCharCode(b)).slice(-300);
+      said = (said + String.fromCharCode(b)).slice(-2000);
       return;
     }
-    const line = said.trim();
+    const line = new TextDecoder().decode(Uint8Array.from(said, c => c.charCodeAt(0))).trim();
     said = "";
     if (line.endsWith("ready")) {
       ready = true;
       fit();
     }
-    const ask = /^ping (\d+) (\d+) (\S+)$/.exec(line);
-    if (ask) ping(ask[3], ask[2] === "1").then(answer => pc.serial_send_bytes(1, enc.encode(`pong ${ask[1]} ${answer}\n`)));
+    const [, what, who, about] = /^(ping|upload|download) (\d+) (.+)$/.exec(line) ?? [];
+    if (what === "ping") {
+      const [n, host] = about.split(" ");
+      ping(host, n === "1").then(a => answer(who, a));
+    }
+    if (what === "upload") postMessage({ pick: who });
+    if (what === "download") send(who, about).then(() => answer(who, "ok"), () => answer(who, "failed"));
   });
 };
 
-const fit = () => pc.serial_send_bytes(1, enc.encode(`${size.rows} ${size.cols}\n`));
+const tell = line => pc.serial_send_bytes(1, enc.encode(line + "\n"));
+const fit = () => tell(`${size.rows} ${size.cols}`);
+const answer = (who, what) => tell(`pong ${who} ${what}`);
+
+/** Puts files from the visitor's computer in ~/files. */
+async function receive({ files, who }) {
+  const names = [];
+  for (const { name, data } of files) {
+    // No folders, no hidden files, and nothing that would upset a serial cable.
+    const clean = name.replace(/[/\\\x00-\x1f\x7f]/g, "_").replace(/^[.\s]+|\s+$/g, "").slice(-120) || "nameless";
+    const [, stem, ext] = /^(.+?)((?:\.tar)?\.[^.]*)?$/.exec(clean);
+    let free = clean;
+    for (let n = 2; await pc.read_file(free).then(() => true, () => false); n++) free = `${stem}-${n}${ext ?? ""}`;
+    await pc.create_file(free, data);
+    tell(`new ${free}`);
+    names.push(free);
+  }
+  if (who) answer(who, names.length || "none");
+  if (names.length) postMessage({ arrived: names });
+}
+
+/** Hands a file to the page, which saves it. usr/bin/download has left a copy for us. */
+async function send(who, name) {
+  const data = (await pc.read_file(`.out-${who}`)).slice();
+  postMessage({ save: name, data }, [data.buffer]);
+}
 
 function flush() {
   postMessage(new Uint8Array(out));
@@ -92,6 +122,8 @@ onmessage = e => {
     size = e.data.size;
     if (ready) fit();
   }
+  if (e.data.files && ready) receive(e.data).catch(err => console.error(err));
+  if (e.data.refused) answer(e.data.refused, "blocked");
   if (e.data.keys && ready) pc.serial_send_bytes(0, e.data.keys);
 };
 image().then(start).catch(e => postMessage({ error: e.message }));

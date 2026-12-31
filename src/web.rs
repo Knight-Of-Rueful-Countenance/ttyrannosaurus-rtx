@@ -30,6 +30,7 @@ extern "C" {
 thread_local! {
     static OUTPUT: RefCell<VecDeque<Vec<u8>>> = const { RefCell::new(VecDeque::new()) };
     static PASTED: RefCell<Option<String>> = const { RefCell::new(None) };
+    static TOASTS: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
     static SCORE: RefCell<Option<[Stem; 3]>> = const { RefCell::new(None) };
 }
 
@@ -47,6 +48,16 @@ pub fn pasted(text: String) {
 
 pub fn take_pasted() -> Option<String> {
     PASTED.take()
+}
+
+/// Something the page would like to mention.
+#[wasm_bindgen]
+pub fn toast(text: String) {
+    TOASTS.with_borrow_mut(|t| t.push(text));
+}
+
+pub fn take_toasts() -> Vec<String> {
+    TOASTS.take()
 }
 
 /// All three stems, end to end. Takes seconds, so the page calls it from a worker.

@@ -1,0 +1,22 @@
+#!/bin/sh
+# Saves files to the computer that the browser runs on. Folders are packed first.
+. /usr/lib/ask-page
+[ $# -gt 0 ] || { echo "usage: download file..." >&2; exit 2; }
+out=/root/files/.out-$$
+trap 'rm -f $me $out; exit 130' INT TERM
+bad=0
+for f; do
+	[ -e "$f" ] || { echo "download: $f: No such file or directory" >&2; bad=1; continue; }
+	path=$(realpath "$f")
+	name=$(basename "$path")
+	if [ -d "$path" ]; then
+		# Not the shared folder inside itself.
+		tar czf $out --exclude "files/.out-*" --exclude ".out-*" -C "$(dirname "$path")" "$name" && name=$name.tar.gz
+	else
+		cp "$path" $out
+	fi || { echo "download: could not read $f" >&2; bad=1; continue; }
+	ask download "$name" 120
+	if [ "$answer" = ok ]; then echo "$name is on its way to your computer."; else echo "download: $name did not make it" >&2; bad=1; fi
+done
+rm -f $me $out
+exit $bad
