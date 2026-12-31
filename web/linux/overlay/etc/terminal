@@ -1,0 +1,6 @@
+#!/bin/sh
+# Programs would rather know how big the window is before they start.
+until [ -e /run/fitted ]; do usleep 10000; done
+stty sane iutf8
+cd /root
+exec sh -l

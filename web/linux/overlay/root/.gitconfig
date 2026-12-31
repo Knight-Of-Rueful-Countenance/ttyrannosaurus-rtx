@@ -1,0 +1,9 @@
+[user]
+	name = Rex
+	email = rex@cretaceous.invalid
+[init]
+	defaultBranch = main
+[core]
+	pager = cat
+[color]
+	ui = auto

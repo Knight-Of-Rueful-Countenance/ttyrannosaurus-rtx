@@ -1,0 +1,4 @@
+::sysinit:/etc/start
+ttyS0::respawn:-/etc/terminal
+ttyS1::respawn:/etc/fit
+::ctrlaltdel:/sbin/reboot

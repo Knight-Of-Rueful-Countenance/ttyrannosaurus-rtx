@@ -1,0 +1,10 @@
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/root USER=root EDITOR=nano
+export TERM=xterm-256color COLORTERM=truecolor TERM_PROGRAM=TTYrannosaurusRTX LANG=C.UTF-8
+export PS1='rex:\w# '
+alias ls='ls --color=auto'
+alias ll='ls -l'
+alias invaders='ascii_invaders'
+if [ ! -e /run/greeted ]; then
+	: > /run/greeted
+	cat /etc/motd
+fi

@@ -516,6 +516,7 @@ fn fps_joke(fps: f32) -> &'static str {
         3..=14 => "(BUY A 5090)",
         15..=33 => "(CINEMATIC)",
         34..=70 => "(ADEQUATE)",
+        _ if cfg!(target_arch = "wasm32") => "(NOT STUPID ENOUGH, F1 THEN Q)",
         _ => "(NOT STUPID ENOUGH, CTRL+SHIFT+Q)",
     }
 }

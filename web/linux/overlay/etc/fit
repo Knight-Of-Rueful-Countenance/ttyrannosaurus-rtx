@@ -1,0 +1,9 @@
+#!/bin/sh
+# The page sends the size of the terminal down the second serial cable: rows, then columns.
+exec 0<>/dev/ttyS1 1>&0
+stty -echo
+echo ready
+while read -r rows cols; do
+	stty -F /dev/ttyS0 rows "$rows" cols "$cols"
+	: > /run/fitted
+done
