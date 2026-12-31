@@ -172,6 +172,8 @@ pub struct Sim {
     lesson_t: f32,
     /// Did the current command fail, and how many have in a row.
     erred: bool,
+    /// The last command has not been called off yet. See `call_off`.
+    hopeful: bool,
     err_run: u32,
     shop_sel: usize,
     /// 0 = stuff, 1 = cookie upgrades
@@ -243,9 +245,17 @@ fn color(c: vt100::Color, bold: bool) -> Option<[f32; 3]> {
 const FG: [f32; 3] = [0.72, 0.82, 1.0];
 const FIRE: [f32; 3] = [1.0, 0.25, 0.03];
 const RARITY_COLORS: [[f32; 3]; 4] = [[0.55, 0.6, 0.7], [0.1, 0.45, 1.0], [0.75, 0.12, 1.0], [1.0, 0.6, 0.05]];
-const BAD_WORDS: [&str; 9] = [
-    "error", "exception", "not recognized", "command not found", "fatal:", "failed", "panicked", "traceback", "cannot find",
+const BAD_WORDS: [&str; 7] = [
+    "error", "exception", "fatal:", "failed", "panicked", "traceback", "cannot find",
 ];
+
+/// Is this (lower case) line a shell saying that there is no such command? They all put it differently.
+fn unknown_command(line: &str) -> bool {
+    // PowerShell and cmd, bash and zsh, fish, and the note our web version leaves for things apt can install.
+    ["not recognized", "command not found", "unknown command", "not found, but can be installed"].iter().any(|w| line.contains(w))
+        // BusyBox and dash.
+        || line.trim_end().ends_with(": not found")
+}
 
 impl Sim {
     pub fn new(cw: f32, meta: Meta) -> Self {
@@ -273,6 +283,7 @@ impl Sim {
             lesson_keys: 0,
             lesson_t: 0.0,
             erred: false,
+            hopeful: false,
             err_run: 0,
             shop_sel: 0,
             shop_tab: 0,
@@ -982,7 +993,7 @@ impl Sim {
 
         // Set fire to bad news.
         if !self.calm && !resized && !screen.alternate_screen() {
-            let mut failed = false;
+            let (mut failed, mut unknown) = (false, false);
             for r in 0..rows {
                 if r == self.cursor.0 || new_rows[r].is_empty() || new_rows[r] == before[r] {
                     continue;
@@ -994,7 +1005,9 @@ impl Sim {
                     ink += 1;
                     red += (c.fg[0] > 0.6 && c.fg[1] < 0.35 && c.fg[2] < 0.35) as i32;
                 }
-                if BAD_WORDS.iter().any(|w| low.contains(w)) || red * 2 > ink {
+                let what = unknown_command(&low);
+                unknown |= what;
+                if what || BAD_WORDS.iter().any(|w| low.contains(w)) || red * 2 > ink {
                     failed = true;
                     for c in &mut self.cells[r * cols..(r + 1) * cols] {
                         c.heat = 1.0;
@@ -1011,10 +1024,13 @@ impl Sim {
                     }
                 }
             }
+            if unknown {
+                self.call_off(audio);
+            }
             if failed && self.fail_cd <= 0.0 && self.meteors.is_empty() {
                 self.fail_cd = 3.0;
                 self.shake = self.shake.max(0.5);
-                let i = (self.rng.f() * 5.0) as usize;
+                let i = if unknown { 4 } else { (self.rng.f() * 5.0) as usize };
                 self.popup(["SKILL ISSUE", "OOF", "WOW. OK.", "HAVE YOU TRIED NOT DOING THAT", "EMOTIONAL DAMAGE"][i], FIRE);
                 audio.play(Sfx::Trombone, 1.0);
             }
@@ -1051,8 +1067,20 @@ impl Sim {
     }
 
     /// Purely decorative reactions to a command. The shell does the real work.
+    /// The show starts when Enter is pressed. If it turns out that there is no such command, like cls on Linux,
+    /// then nothing was cleared or deleted, and there is nothing to celebrate.
+    fn call_off(&mut self, audio: &Audio) {
+        if std::mem::take(&mut self.hopeful) {
+            self.hole = 0.0;
+            self.meteors.clear();
+            self.popup = None;
+            audio.stop(Sfx::Suck);
+        }
+    }
+
     pub fn on_enter(&mut self, cmd: &str, audio: &Audio) {
         self.idle = 0.0;
+        self.hopeful = true;
         let cmd = cmd.trim().to_lowercase();
         let first = cmd.split_whitespace().next().unwrap_or("");
         if !first.is_empty() {
@@ -1852,6 +1880,40 @@ fn put(out: &mut Vec<Vec<Instance>>, mesh: u32, i: Instance) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_commands_are_noticed() {
+        for l in [
+            "sh: blah: not found",
+            "bash: blah: command not found",
+            "zsh: command not found: blah",
+            "fish: unknown command: blah",
+            "command tree not found, but can be installed with: apt install tree",
+            "blah : the term 'blah' is not recognized as the name of a cmdlet, function, script file, or operable",
+        ] {
+            assert!(unknown_command(l), "{l}");
+        }
+        for l in ["3 files not found in the archive, skipped", "ls: blah: no such file or directory", "found it"] {
+            assert!(!unknown_command(l), "{l}");
+        }
+    }
+
+    #[test]
+    fn no_black_hole_for_a_command_that_is_not_there() {
+        let (mut s, audio) = (Sim::new(0.54, Meta::load(None)), Audio::silent());
+        s.on_enter("cls", &audio);
+        assert!(s.hole > 0.0);
+        s.call_off(&audio);
+        assert!(s.hole == 0.0);
+        s.on_enter("del x", &audio);
+        assert!(!s.meteors.is_empty());
+        s.call_off(&audio);
+        assert!(s.meteors.is_empty());
+        // Asked for from the menu afterwards, which has nothing to do with the command.
+        s.black_hole(&audio);
+        s.call_off(&audio);
+        assert!(s.hole > 0.0);
+    }
 
     #[test]
     fn the_mouse_points_at_what_is_drawn_there() {

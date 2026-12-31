@@ -126,6 +126,11 @@ impl Audio {
         Some(s)
     }
 
+    /// Cut a sound short.
+    pub fn stop(&self, kind: Sfx) {
+        self.shared.voices.lock().unwrap().retain(|v| v.kind != kind);
+    }
+
     pub fn play(&self, kind: Sfx, pitch: f32) {
         if self.shared.muted.load(Relaxed) || (self.stream.is_none() && !self.taped) {
             return;
