@@ -3,6 +3,7 @@ mod guide;
 mod guilt;
 mod inventory;
 mod leaderboard;
+mod motion;
 mod offers;
 mod poster;
 pub use guide::{Action, Hint, ACTIONS};
@@ -19,6 +20,8 @@ use std::f32::consts::{PI, TAU};
 pub const MATERIALS: [&str; 8] = ["CHROME", "GOLD", "GLASS", "MEAT", "SENSIBLE MATTE", "CHEESE", "LAVA", "HOLOGRAM"];
 const MAX_DEBRIS: usize = 7000;
 const FALL_TIME: f32 = 0.15;
+/// A full-screen program that has redrawn this often, minus a bit for every second, is a game or a cartoon.
+const PLAYING: f32 = 2.5;
 const IDLE_AFTER: f32 = 45.0;
 
 struct Rng(u32);
@@ -163,6 +166,8 @@ pub struct Sim {
     pub muted: bool,
     /// A full-screen app is running.
     alt: bool,
+    /// How much a full-screen program has been redrawing lately. See `PLAYING`.
+    churn: f32,
     lesson_keys: u32,
     lesson_t: f32,
     /// Did the current command fail, and how many have in a row.
@@ -264,6 +269,7 @@ impl Sim {
             menu_sel: 0,
             muted: false,
             alt: false,
+            churn: 0.0,
             lesson_keys: 0,
             lesson_t: 0.0,
             erred: false,
@@ -803,7 +809,8 @@ impl Sim {
                 let n = &mut next[r * cols + c];
                 n.ch = s.contents().chars().next().unwrap_or(' ');
                 let mut fg = color(s.fgcolor(), s.bold()).unwrap_or(FG);
-                let mut bg = color(s.bgcolor(), false);
+                // Black is what other terminals have behind everything anyway. Here that is the sky.
+                let mut bg = color(s.bgcolor(), false).filter(|_| s.bgcolor() != vt100::Color::Idx(0));
                 if s.inverse() {
                     let old = fg;
                     fg = bg.unwrap_or([0.01, 0.01, 0.03]);
@@ -894,6 +901,24 @@ impl Sim {
         let changed = self.cells.iter().zip(&next).filter(|(a, b)| diff(a, b)).count();
         let small = changed <= 3 && !resized;
         let vanishing = self.cells.iter().zip(&next).filter(|(a, b)| a.ch != ' ' && b.ch == ' ').count();
+        // Games and cartoons redraw all the time. What moved should be seen to move, and the rest had better hold still.
+        // Typing changes one row, however fast.
+        let watch = alt && !self.calm && !resized;
+        let busy = (0..rows).filter(|r| (r * cols..(r + 1) * cols).any(|i| diff(&self.cells[i], &next[i]))).count() > 1;
+        self.churn = if !alt { 0.0 } else { (self.churn + (watch && busy) as u8 as f32).min(PLAYING * 2.0) };
+        let playing = watch && self.churn > PLAYING;
+        let was = if watch && changed > 0 { self.cells.clone() } else { vec![] };
+        let mut moved = vec![];
+        let mut left = vec![false; was.len()];
+        if !was.is_empty() {
+            let text = |cells: &[Cell]| cells.iter().map(|c| c.ch).collect::<Vec<_>>();
+            moved = motion::find(&text(&was), &text(&next), cols, playing);
+            for (i, m) in moved.iter().enumerate() {
+                if let Some((dr, dc)) = m {
+                    left[(i as i32 - dr * cols as i32 - dc) as usize] = true;
+                }
+            }
+        }
         let mut budget = if self.hole > 0.0 || vanishing * 2 > changed { MAX_DEBRIS } else { 250 };
         let mut n_new = 0;
         for i in 0..next.len() {
@@ -901,6 +926,13 @@ impl Sim {
             let (old, new) = (self.cells[i], next[i]);
             let cell = &mut self.cells[i];
             (cell.fg, cell.bg, cell.ul) = (new.fg, new.bg, new.ul);
+            if let Some(Some((dr, dc))) = moved.get(i) {
+                // The same letter, seen from its new home.
+                let it = was[(i as i32 - dr * cols as i32 - dc) as usize];
+                let off = it.off + vec3(-dc as f32 * self.cw, *dr as f32, 0.0);
+                *cell = Cell { fg: new.fg, bg: new.bg, ul: new.ul, off: off.clamp_length_max(4.0), ..it };
+                continue;
+            }
             if !diff(&old, &new) {
                 continue;
             }
@@ -908,6 +940,11 @@ impl Sim {
             cell.mesh = lib.glyph(new.ch);
             if self.calm {
                 *cell = Cell { ch: cell.ch, mesh: cell.mesh, fg: cell.fg, bg: cell.bg, ul: cell.ul, seed: self.rng.f(), ..EMPTY };
+                continue;
+            }
+            if playing {
+                let seed = if old.mesh.is_some() { old.seed } else { self.rng.f() };
+                *cell = Cell { ch: cell.ch, mesh: cell.mesh, fg: cell.fg, bg: cell.bg, ul: cell.ul, seed, ..EMPTY };
                 continue;
             }
             if cell.mesh.is_some() {
@@ -928,7 +965,7 @@ impl Sim {
                     cell.rvel = Vec3::ZERO;
                 }
             }
-            if old.mesh.is_some() && budget > 0 && (new.ch == ' ' || small) {
+            if old.mesh.is_some() && !left.get(i).is_some_and(|l| *l) && budget > 0 && (new.ch == ' ' || small) {
                 budget -= 1;
                 self.shatter(r, c, old, if small { 7.0 } else { 4.0 });
                 if small && new.ch == ' ' {
@@ -1202,6 +1239,8 @@ impl Sim {
                 self.popup = None;
             }
         }
+
+        self.churn = (self.churn - dt * 1.5).max(0.0);
 
         let hole = self.hole_strength();
         let drifting = self.idle > IDLE_AFTER && !self.calm;
