@@ -1,0 +1,23 @@
+#!/bin/sh
+# The cow has been eaten.
+if [ $# -gt 0 ]; then text="$*"; else text=$(cat); fi
+printf '%s\n' "$text" | fold -s -w 40 | sed 's/ *$//' | awk '
+	{ line[NR] = $0; if (length($0) > w) w = length($0) }
+	END {
+		for (i = 0; i < w + 2; i++) { top = top "_"; low = low "-" }
+		print " " top
+		for (i = 1; i <= NR; i++) printf "| %-" w "s |\n", line[i]
+		print " " low
+	}'
+cat <<'REX'
+     \
+      \    __
+          / o\____
+         |    ____>
+         |   /vvv
+    /|  /   |--
+   / |_/    |--
+   \       /
+    \_|_|_/
+      |_|_
+REX

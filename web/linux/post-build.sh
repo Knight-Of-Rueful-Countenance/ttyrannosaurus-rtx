@@ -4,6 +4,19 @@ set -e
 T=$1
 find "$T/root" "$T/etc/inittab" "$T/etc/motd" "$T/etc/profile" -type f -exec chmod 644 {} +
 chmod +x "$T/etc/start" "$T/etc/fit" "$T/etc/terminal"
+chmod 755 "$T"/usr/bin/sudo "$T"/usr/bin/curl "$T"/usr/bin/ping "$T"/usr/bin/wget "$T"/usr/bin/apt "$T"/usr/bin/apt-get "$T"/usr/lib/apt/bin/*
+
+# Some programs wait in the wings until apt "installs" them. Until then, a note says how, like on Ubuntu.
+for p in cowsay lua tmux tree; do
+	if [ -e "$T/usr/bin/$p" ] && ! grep -q "can be installed with" "$T/usr/bin/$p"; then
+		mv -f "$T/usr/bin/$p" "$T/usr/lib/apt/bin/$p"
+	fi
+	[ -x "$T/usr/lib/apt/bin/$p" ] || { echo "$p is missing" >&2; exit 1; }
+	printf '#!/bin/sh\necho "Command %s not found, but can be installed with: apt install %s" >&2\nexit 127\n' $p $p > "$T/usr/bin/$p"
+	chmod 755 "$T/usr/bin/$p"
+done
+rm -f "$T/usr/bin/luac"
+
 # No network, no Perl and no Python in there, so these are only weight.
 rm -rf "$T/etc/init.d" "$T/etc/network" "$T/usr/share/gitweb" "$T/usr/share/perl5" "$T/usr/share/bash-completion"
 rm -f "$T"/usr/bin/git-cvsserver "$T"/usr/bin/git-shell "$T"/usr/bin/scalar

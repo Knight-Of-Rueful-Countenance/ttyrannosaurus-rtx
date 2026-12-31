@@ -1,0 +1,10 @@
+#!/bin/sh
+for url; do :; done
+case "$url" in
+	""|-*) echo "$(basename "$0"): try '$(basename "$0") https://example.com'. It will not work either." >&2; exit 2 ;;
+esac
+host=${url#*://}
+host=${host%%/*}
+echo "$(basename "$0"): (6) Could not resolve host: $host" >&2
+echo "The internet is 65,999,969 years away. Please hold." >&2
+exit 6

@@ -1,0 +1,78 @@
+#!/bin/sh
+# Not the real apt: there is no internet in here. But what it installs is real, and was in the image all along.
+KEEP=/usr/lib/apt/bin
+about() {
+	case "$1" in
+		cowsay) echo "talking cow (the cow has been eaten)" ;;
+		lua) echo "small programming language, for small arms" ;;
+		tmux) echo "several terminals in one, all of them 3D" ;;
+		tree) echo "lists folders as a tree. Edible." ;;
+	esac
+}
+bar() {
+	i=0
+	while [ $i -le 20 ]; do
+		printf '\rProgress: [%3d%%] [%s%s]' $((i * 5)) "$(printf '%*s' $i '' | tr ' ' '#')" "$(printf '%*s' $((20 - i)) '' | tr ' ' '.')"
+		usleep 40000
+		i=$((i + 1))
+	done
+	echo
+}
+cmd=$1
+[ $# -eq 0 ] || shift
+for a; do
+	shift
+	case "$a" in -*) ;; *) set -- "$@" "$a" ;; esac
+done
+case "$cmd" in
+	install)
+		[ $# -gt 0 ] || { echo "Install what?" >&2; exit 1; }
+		echo "Reading package lists... Done"
+		echo "Building dependency tree... Done (it is a fern)"
+		for p; do
+			if [ -e "$KEEP/$p" ]; then
+				echo "The following NEW packages will be installed:"
+				echo "  $p"
+				echo "The following extinct packages will be REMOVED:"
+				echo "  diplodocus stegosaurus"
+				echo "Get:1 http://archive.cretaceous.invalid late/main $p"
+				bar
+				mv -f "$KEEP/$p" "/usr/bin/$p"
+				echo "Setting up $p ... Done. Type: $p"
+			elif command -v "$p" > /dev/null; then
+				echo "$p is already the newest version. Nothing here is very new."
+			else
+				echo "E: Unable to locate package $p. Have you looked under the big rock?" >&2
+				exit 100
+			fi
+		done ;;
+	remove|purge|autoremove)
+		[ $# -gt 0 ] || { echo "0 to remove. The asteroid will take care of it."; exit; }
+		for p; do
+			f=$(command -v "$p") && [ -f "$f" ] || { echo "Package '$p' is not installed, so not removed"; continue; }
+			echo "Removing $p ..."
+			bar
+			rm -f "$f"
+			echo "$p is extinct."
+		done ;;
+	update)
+		echo "Hit:1 http://archive.cretaceous.invalid late InRelease"
+		echo "Hit:2 http://security.cretaceous.invalid late-security InRelease"
+		bar
+		echo "1 package can be upgraded: mammals. Run 'apt upgrade' to see it." ;;
+	upgrade|full-upgrade|dist-upgrade)
+		echo "The following packages have been kept back:"
+		echo "  mammals"
+		echo "0 upgraded, 0 newly installed, 0 to remove and 1 patiently waiting." ;;
+	list|search)
+		for p in cowsay lua tmux tree; do
+			[ -e "$KEEP/$p" ] && s="" || s=" [installed]"
+			printf '%-8s%s%s\n' "$p" "$(about "$p")" "$s"
+		done
+		echo "To get one: apt install cowsay" ;;
+	moo) sh "$KEEP/cowsay" "Moo? No." 2> /dev/null || cowsay "Moo? No." ;;
+	*)
+		echo "apt 65.0.0 (cretaceous)"
+		echo "Usage: apt install|remove|list|update|upgrade"
+		echo "This apt has Super Dinosaur Powers." ;;
+esac

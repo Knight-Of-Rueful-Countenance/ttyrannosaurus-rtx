@@ -1,0 +1,15 @@
+#!/bin/sh
+# Everybody here is root already. But it is nice to be asked.
+while :; do
+	case "$1" in
+		-u|-g) shift 2 ;;
+		-i|-s|su) exec sh -l ;;
+		-l) echo "Rex may run the following commands on cretaceous: (ALL) ALL. His arms are the limit."; exit ;;
+		-*) shift ;;
+		*) break ;;
+	esac
+done
+[ $# -gt 0 ] || { echo "usage: sudo command" >&2; exit 1; }
+[ "$*" != "make me a sandwich" ] || { echo "Okay. It is a fern sandwich."; exit; }
+command -v "$1" > /dev/null || { echo "sudo: $1: command not found" >&2; exit 127; }
+exec "$@"

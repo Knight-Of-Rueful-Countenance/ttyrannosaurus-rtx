@@ -7,6 +7,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { gzipSync } from "node:zlib";
 
 const root = path.resolve(import.meta.dirname, "..");
 const cargoHome = process.env.CARGO_HOME ?? path.join(os.homedir(), ".cargo");
@@ -55,7 +56,9 @@ function build() {
   for (const f of fs.readdirSync(import.meta.dirname)) {
     if (/\.(html|js)$/.test(f)) fs.copyFileSync(path.join(import.meta.dirname, f), path.join(dist, f));
   }
-  for (const f of [...Object.keys(FILES), "linux.bin"]) fs.copyFileSync(path.join(cache, f), path.join(dist, "v86", f));
+  for (const f of Object.keys(FILES)) fs.copyFileSync(path.join(cache, f), path.join(dist, "v86", f));
+  // The browser unpacks gzip in no time, and Linux arrives in a format that is quick for the emulated PC.
+  fs.writeFileSync(path.join(dist, "v86/linux.bin.gz"), gzipSync(fs.readFileSync(path.join(cache, "linux.bin")), { level: 9 }));
 }
 
 /** Everything that asks for its licence to come along, each distinct text once. */
@@ -85,12 +88,12 @@ function licenses() {
   const out = [
     "TTYrannosaurus RTX is MIT licensed, and built from the projects below. Where one offers a choice of",
     "licences and ships no licence file, it is used under Apache-2.0.", "",
-    "It comes with a small Linux (v86/linux.bin) made of separate programs, many of them under the GPL. Their",
+    "It comes with a small Linux (v86/linux.bin.gz) made of separate programs, many of them under the GPL. Their",
     "complete source code, and the scripts that build the image, are on the same page as this version's downloads:",
     "https://github.com/Knight-Of-Rueful-Countenance/ttyrannosaurus-rtx/releases", "",
     "v86, the PC that Linux runs on: https://github.com/copy/v86", "SeaBIOS: https://www.seabios.org", ...list,
     ...[...texts].flatMap(([t, who]) => ["", rule, who.join(", "), rule, t]),
-    "", rule, "The programs inside linux.bin", rule, fs.readFileSync(path.join(cache, "linux-licenses.txt"), "utf8"),
+    "", rule, "The programs inside linux.bin.gz", rule, fs.readFileSync(path.join(cache, "linux-licenses.txt"), "utf8"),
   ];
   fs.copyFileSync(path.join(root, "LICENSE"), path.join(dist, "LICENSE.txt"));
   fs.writeFileSync(path.join(dist, "THIRD-PARTY-LICENSES.txt"), out.join("\n"));

@@ -9,21 +9,57 @@ let said = "";
 let out = [];
 
 const here = p => new URL(p, import.meta.url).href;
-const pc = new V86({
-  wasm_path: here("v86/v86.wasm"),
-  bios: { url: here("v86/seabios.bin") },
-  vga_bios: { url: here("v86/vgabios.bin") },
-  bzimage: { url: here("v86/linux.bin") },
-  cmdline: "tsc=reliable random.trust_cpu=on console=ttyS0 quiet",
-  filesystem: {},
-  memory_size: 64 << 20,
-  vga_memory_size: 2 << 20,
-  uart1: true,
-  disable_keyboard: true,
-  disable_mouse: true,
-  disable_speaker: true,
-  autostart: true,
-});
+
+async function image() {
+  const r = await fetch(here("v86/linux.bin.gz"));
+  if (!r.ok) throw new Error(`no Linux here (${r.status})`);
+  const b = await r.arrayBuffer();
+  // Some servers, itch.io among them, tell the browser to unpack .gz files on the way in.
+  const magic = new Uint8Array(b, 0, 2);
+  if (magic[0] !== 0x1f || magic[1] !== 0x8b) return b;
+  return new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+}
+
+let pc = null;
+const start = linux => {
+  pc = new V86({
+    wasm_path: here("v86/v86.wasm"),
+    bios: { url: here("v86/seabios.bin") },
+    vga_bios: { url: here("v86/vgabios.bin") },
+    bzimage: { buffer: linux },
+    cmdline: "tsc=reliable random.trust_cpu=on console=ttyS0 quiet",
+    filesystem: {},
+    memory_size: 64 << 20,
+    vga_memory_size: 2 << 20,
+    uart1: true,
+    disable_keyboard: true,
+    disable_mouse: true,
+    disable_speaker: true,
+    autostart: true,
+  });
+
+  pc.add_listener("serial0-output-byte", b => {
+    // One message per burst, not per letter.
+    if (out.push(b) === 1) setTimeout(flush, 4);
+  });
+
+  // The second cable. overlay/etc/fit says when it is listening: no shell starts before it knows the size.
+  // After that, only ping has anything to ask.
+  pc.add_listener("serial1-output-byte", b => {
+    if (b !== 10) {
+      said = (said + String.fromCharCode(b)).slice(-300);
+      return;
+    }
+    const line = said.trim();
+    said = "";
+    if (line.endsWith("ready")) {
+      ready = true;
+      fit();
+    }
+    const ask = /^ping (\d+) (\d+) (\S+)$/.exec(line);
+    if (ask) ping(ask[3], ask[2] === "1").then(answer => pc.serial_send_bytes(1, enc.encode(`pong ${ask[1]} ${answer}\n`)));
+  });
+};
 
 const fit = () => pc.serial_send_bytes(1, enc.encode(`${size.rows} ${size.cols}\n`));
 
@@ -32,19 +68,24 @@ function flush() {
   out = [];
 }
 
-pc.add_listener("serial0-output-byte", b => {
-  // One message per burst, not per letter.
-  if (out.push(b) === 1) setTimeout(flush, 4);
-});
-
-// overlay/etc/fit says when it is listening. No shell starts before it knows the size.
-pc.add_listener("serial1-output-byte", b => {
-  said = (said + String.fromCharCode(b)).slice(-16);
-  if (/ready\r?\n$/.test(said)) {
-    ready = true;
-    fit();
+/** How many milliseconds a web server takes to answer. We only see that it did, not what it said. */
+async function ping(host, first) {
+  if (!/^[a-z0-9.-]{1,253}$/i.test(host)) return "bad";
+  let url;
+  try { url = new URL(`https://${host}/`); } catch { return "bad"; }
+  // Not our business what else is on somebody's network. URL has already tidied up odd ways to write an address.
+  if (!url.hostname.includes(".") || /^(0|10|127|169\.254|192\.168|172\.(1[6-9]|2\d|3[01]))\.|\.(local|localhost|internal|lan|home\.arpa)\.?$/i.test(url.hostname)) return "local";
+  const go = () => fetch(url, { method: "HEAD", mode: "no-cors", cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(2500) });
+  try {
+    // The first one also has to find the server and shake hands with it, which is not what ping measures.
+    if (first) await go();
+    const t = performance.now();
+    await go();
+    return Math.max(1, Math.round(performance.now() - t));
+  } catch {
+    return "none";
   }
-});
+}
 
 onmessage = e => {
   if (e.data.size) {
@@ -53,4 +94,5 @@ onmessage = e => {
   }
   if (e.data.keys && ready) pc.serial_send_bytes(0, e.data.keys);
 };
+image().then(start).catch(e => postMessage({ error: e.message }));
 setTimeout(() => ready || postMessage({ error: "it never woke up. Reloading may help." }), 60000);

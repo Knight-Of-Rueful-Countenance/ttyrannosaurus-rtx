@@ -1,0 +1,52 @@
+#!/bin/sh
+# Browsers cannot send real pings. The page times a small web request instead: see shell-worker.js.
+count=4
+host=
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-c) count=$2; shift ;;
+		-*) ;;
+		*) host=$1 ;;
+	esac
+	shift
+done
+host=${host#*://}
+host=${host%%/*}
+[ -n "$host" ] || { echo "usage: ping [-c count] example.com" >&2; exit 2; }
+[ "$count" -ge 1 ] 2> /dev/null || { echo "ping: count what?" >&2; exit 2; }
+[ "$count" -le 20 ] || count=20
+
+me=/run/ping.$$
+: > $me
+sent=0 got=0 min=999999 max=0 sum=0
+finish() {
+	rm -f $me
+	echo
+	echo "--- $host ping statistics ---"
+	echo "$sent pterodactyls sent, $got returned, $((sent > 0 ? (sent - got) * 100 / sent : 0))% eaten"
+	[ $got -eq 0 ] || echo "round trip min/avg/max = $min/$((sum / got))/$max ms"
+	[ $got -gt 0 ]
+	exit
+}
+trap finish INT TERM
+echo "PING $host by pterodactyl (it times a web request, as browsers cannot really ping)"
+while [ $sent -lt $count ]; do
+	[ $sent -eq 0 ] || sleep 1
+	sent=$((sent + 1))
+	: > $me
+	echo "ping $$ $sent $host" > /dev/ttyS1
+	waited=0
+	until [ -s $me ] || [ $waited -ge 600 ]; do usleep 10000; waited=$((waited + 1)); done
+	read -r answer < $me
+	case "$answer" in
+		[0-9]*)
+			got=$((got + 1)) sum=$((sum + answer))
+			[ $answer -ge $min ] || min=$answer
+			[ $answer -le $max ] || max=$answer
+			echo "reply from $host: seq=$sent time=$answer ms" ;;
+		local) echo "$host is right here, or next door. Pterodactyls only do long distance."; rm -f $me; exit 1 ;;
+		bad) echo "ping: $host is not a name a pterodactyl can read"; rm -f $me; exit 2 ;;
+		*) echo "no answer: seq=$sent (not a web server, or not there)" ;;
+	esac
+done
+finish
