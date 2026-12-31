@@ -51,7 +51,14 @@ Everything else:
 Never tried anywhere yet:
 
 - [ ] Chrome, Firefox and Safari. Only Edge has been tested. A browser without WebGPU should get a clear message.
-- [ ] A phone. If it is no use there, leave "Mobile friendly" off.
+- [ ] A phone, with "Mobile friendly" on. Leave it off if it is no use there. Chrome for Android refuses WebGPU on some
+  graphics chips, such as Samsung's Xclipse (most Exynos phones since 2022). To test on one, turn on
+  `chrome://flags/#enable-unsafe-webgpu`, and turn it off afterwards. Do not ask visitors to do that.
+  - Tapping the text opens the keyboard, and the prompt and the row of extra keys stay visible above it.
+  - Typing, swipe typing, autocorrect and Backspace reach the shell as they look. Ctrl, then C, stops `sleep 60`.
+  - Swiping scrolls, the buttons and menu work by touch, and sound starts.
+  - `upload` opens the picker, if need be after another tap.
+  - Turning the phone sideways, the frame rate, the start-up time, and how warm it gets.
 - [ ] A computer with a real graphics card.
 
 ## The itch.io page

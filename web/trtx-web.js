@@ -1,5 +1,6 @@
 // The page's half of src/web.rs: plugs a Linux, a clipboard, a save and an orchestra into the terminal.
 import init, { shell_output, pasted, toast, music_ready } from "./trtx.js";
+import { phone, tapped } from "./phone.js";
 
 const note = document.getElementById("note");
 const canvas = document.getElementById("trtx");
@@ -48,7 +49,14 @@ function pick(who) {
   input.onchange = () => { carry(input.files, who); canvas.focus(); };
   input.oncancel = () => { carry([], who); canvas.focus(); };
   // Only allowed shortly after a key or a click, such as the Enter after `upload`.
-  try { input.showPicker(); } catch { shell.postMessage({ refused: who }); }
+  try {
+    input.showPicker();
+  } catch {
+    if (!phone) return shell.postMessage({ refused: who });
+    // Nobody can drop files on a phone. Well.
+    toast("TAP THE SCREEN TO PICK FILES");
+    addEventListener("pointerup", () => pick(who), { once: true, capture: true });
+  }
 }
 
 function save(name, data) {
@@ -70,6 +78,9 @@ function copyTheOldWay(text) {
 }
 
 globalThis.trtx = {
+  phone: () => phone,
+  maySing: () => navigator.userActivation?.isActive ?? true,
+  tapped,
   shellWrite: b => shell?.postMessage({ keys: b.slice() }),
   shellResize(rows, cols) {
     size = { rows, cols };
@@ -102,7 +113,7 @@ globalThis.trtx = {
     if (failed) return;
     failed = true;
     note.hidden = false;
-    note.textContent = `The dinosaur did not survive the trip.\n${why}\n\nThe download works on more computers.`;
+    note.textContent = `The dinosaur did not survive the trip.\n${why}\n\n${phone ? "Many phones cannot do this yet. Computers can." : "The download works on more computers."}`;
   },
 };
 

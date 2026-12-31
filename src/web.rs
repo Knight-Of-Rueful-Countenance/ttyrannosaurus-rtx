@@ -20,6 +20,15 @@ extern "C" {
     pub fn store_save(text: &str);
     #[wasm_bindgen(js_namespace = trtx, js_name = startMusic)]
     pub fn start_music();
+    /// Whether there are only fingers, and no keyboard until somebody asks for one.
+    #[wasm_bindgen(js_namespace = trtx)]
+    pub fn phone() -> bool;
+    /// Whether the browser would let us make noise now.
+    #[wasm_bindgen(js_namespace = trtx, js_name = maySing)]
+    pub fn may_sing() -> bool;
+    /// A finger touched the text, which means that somebody wants to type.
+    #[wasm_bindgen(js_namespace = trtx)]
+    pub fn tapped();
     /// Tell the page that there is a picture.
     #[wasm_bindgen(js_namespace = trtx)]
     pub fn ready();

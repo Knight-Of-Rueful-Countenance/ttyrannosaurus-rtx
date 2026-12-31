@@ -15,6 +15,7 @@ Needs `rustup target add wasm32-unknown-unknown` and the `wasm-bindgen` program,
 |---|---|
 | `src/web.rs` | what the page has to provide: shell, clipboard, save, music |
 | `web/trtx-web.js` | the page's half of that |
+| `web/phone.js` | on-screen keyboards, the row of extra keys, and staying above the keyboard |
 | `web/shell-worker.js` | starts Linux, sets it up, and passes bytes along |
 | `web/linux/` | a [Buildroot](https://buildroot.org) recipe for that Linux: kernel settings, programs, and files in `overlay/` |
 | `web/music-worker.js` | renders the soundtrack, which takes seconds |

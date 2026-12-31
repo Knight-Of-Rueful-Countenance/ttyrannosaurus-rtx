@@ -1,7 +1,7 @@
 [2J[HA real Linux, in your browser. Reload to undo everything.
 F1 is the menu. Try: ls, clear, rm README.txt, htop,
 nano diary.txt, invaders, apt list, and typing ls badly.
-Drop files here to bring them in. download gets them out.
+Drop files here, or type upload. download gets them out.
 
 Somebody has pushed an asteroid. To save the dinosaurs:
   cd extinction

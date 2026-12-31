@@ -33,7 +33,8 @@ use std::sync::Arc;
 use web_time::{Duration, Instant};
 use term::Term;
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::dpi::PhysicalPosition;
+use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, Touch, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::window::{Window, WindowId};
@@ -545,7 +546,17 @@ struct Win {
 #[cfg(target_arch = "wasm32")]
 type Slot = std::rc::Rc<std::cell::RefCell<Option<Result<Win, String>>>>;
 
+/// A finger on the screen.
+struct Finger {
+    id: u64,
+    start: PhysicalPosition<f64>,
+    /// How far down it has scrolled already.
+    y: f64,
+    swiping: bool,
+}
+
 struct App {
+    finger: Option<Finger>,
     opts: Opts,
     win: Option<Win>,
     error: Option<String>,
@@ -670,6 +681,44 @@ impl App {
         if let Some(w) = &mut self.win {
             let (r, c) = grid(w.cfg.width, w.cfg.height, self.cell, w.core.lib.cell_w);
             w.core.resize(r, c);
+        }
+    }
+
+    /// Tap to click, swipe to scroll.
+    fn touch(&mut self, t: Touch) {
+        let Some(w) = &mut self.win else { return };
+        match t.phase {
+            TouchPhase::Started if self.finger.is_none() => {
+                self.finger = Some(Finger { id: t.id, start: t.location, y: t.location.y, swiping: false });
+            }
+            TouchPhase::Moved => {
+                let Some(f) = self.finger.as_mut().filter(|f| f.id == t.id) else { return };
+                let (dx, dy) = (t.location.x - f.start.x, t.location.y - f.start.y);
+                f.swiping |= dx.hypot(dy) > 12.0 * w.window.scale_factor();
+                let lines = ((t.location.y - f.y) / self.cell as f64) as i32;
+                if f.swiping && lines != 0 {
+                    f.y += lines as f64 * self.cell as f64;
+                    w.core.wheel(lines);
+                }
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                let Some(f) = self.finger.take_if(|f| f.id == t.id) else { return };
+                if f.swiping || t.phase == TouchPhase::Cancelled {
+                    return;
+                }
+                #[cfg(target_arch = "wasm32")]
+                w.core.audio.wake();
+                w.core.sim.set_mouse([t.location.x as f32 / w.cfg.width as f32, t.location.y as f32 / w.cfg.height as f32]);
+                #[cfg(target_arch = "wasm32")]
+                if !w.core.sim.wants_click() {
+                    web::tapped();
+                }
+                w.core.mouse_down();
+                w.core.mouse_up();
+                // Fingers do not hover.
+                w.core.sim.set_mouse([-1.0, -1.0]);
+            }
+            _ => {}
         }
     }
 
@@ -899,6 +948,7 @@ impl ApplicationHandler for App {
                     w.core.wheel(lines);
                 }
             }
+            WindowEvent::Touch(t) => self.touch(t),
             WindowEvent::Resized(s) => self.resized(s),
             WindowEvent::RedrawRequested => self.draw(),
             _ => {}
@@ -950,7 +1000,9 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     std::panic::set_hook(Box::new(|p| web::fail(&p.to_string())));
-    let r = window(blank());
+    // Letters small enough for some 45 in a row on a phone held upright.
+    let cell = if web::phone() { 15.0 } else { blank().cell };
+    let r = window(Opts { cell, ..blank() });
     if let Err(e) = &r {
         web::fail(e);
     }
@@ -963,6 +1015,7 @@ fn window(opts: Opts) -> Result<(), String> {
     el.set_control_flow(if cfg!(target_arch = "wasm32") { ControlFlow::Wait } else { ControlFlow::Poll });
     #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
     let mut app = App {
+        finger: None,
         cell: opts.cell,
         opts,
         win: None,

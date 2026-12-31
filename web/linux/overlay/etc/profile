@@ -6,5 +6,6 @@ alias ll='ls -l'
 alias invaders='ascii_invaders'
 if [ ! -e /run/greeted ]; then
 	: > /run/greeted
-	cat /etc/motd
+	# Phones are narrow. Breaks lines between words.
+	fold -s -w "$(stty size | cut -d" " -f2)" /etc/motd
 fi
