@@ -38,6 +38,7 @@ case "$cmd" in
 				echo "Get:1 http://archive.cretaceous.invalid late/main $p"
 				bar
 				mv -f "$KEEP/$p" "/usr/bin/$p"
+				echo "$p" >> /root/.installed
 				echo "Setting up $p ... Done. Type: $p"
 			elif command -v "$p" > /dev/null; then
 				echo "$p is already the newest version. Nothing here is very new."
@@ -53,6 +54,10 @@ case "$cmd" in
 			echo "Removing $p ..."
 			bar
 			rm -f "$f"
+			if [ -e /root/.installed ]; then
+				grep -vxF "$p" /root/.installed > /tmp/installed
+				cat /tmp/installed > /root/.installed
+			fi
 			echo "$p is extinct."
 		done ;;
 	update)

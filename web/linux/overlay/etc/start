@@ -6,6 +6,21 @@ mount -t devpts devpts /dev/pts
 mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /tmp
 ln -sf /proc/self/fd /dev/fd
+# The page looks after the home folder, and remembers it: see web/home.js. The first time, or after rm -rf /, it is empty.
+# Every question to the page takes a millisecond, so Linux keeps what it knows, and tells the page within a second or so.
+home="mount -t 9p -o trans=virtio,version=9p2000.L,msize=262144,cache=loose host9p"
+echo 100 > /proc/sys/vm/dirty_expire_centisecs
+echo 100 > /proc/sys/vm/dirty_writeback_centisecs
+mkdir -p /run/home
+$home /run/home
+[ -n "$(ls -A /run/home)" ] || cp -a /root/. /run/home/
+mount -o move /run/home /root
 mkdir -p /root/files
-mount -t 9p -o trans=virtio,version=9p2000.L,msize=262144 host9p /root/files
+# What apt has installed.
+[ ! -e /root/.installed ] || while read -r p; do
+	case "$p" in
+		*/* | "") ;;
+		*) [ ! -e "/usr/lib/apt/bin/$p" ] || mv -f "/usr/lib/apt/bin/$p" "/usr/bin/$p" ;;
+	esac
+done < /root/.installed
 hostname -F /etc/hostname

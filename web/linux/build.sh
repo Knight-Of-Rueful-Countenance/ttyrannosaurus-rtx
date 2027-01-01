@@ -51,4 +51,6 @@ cp external/linux.config output/last.config
 cp external/busybox.config output/last-busybox.config
 mkdir -p "$ROOT/target/web-cache"
 cp output/images/bzImage "$ROOT/target/web-cache/linux.bin"
+# What a new home folder looks like. The page hands it out, because that is quicker than having Linux copy it.
+tar -C output/target/root --format=ustar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2024-01-03 18:39Z' -cf "$ROOT/target/web-cache/home.tar" .
 ls -l "$ROOT/target/web-cache/linux.bin"

@@ -36,7 +36,8 @@ Most likely to be blocked by the frame:
 - [ ] Dropping a file on the page works too.
 - [ ] `download README.txt` saves a file.
 - [ ] Copy and paste work, both ways.
-- [ ] Amber and skins are still there after a reload.
+- [ ] Amber, skins and a new file in `~` are still there after a reload, and after closing the browser.
+- [ ] They are still there after uploading a new version of the zip. `factory-reset` brings back the original files.
 
 Everything else:
 
@@ -54,12 +55,12 @@ Never tried anywhere yet:
   WebGL2 instead, which should look the same but can take some 15 seconds to start on Windows.
 - [ ] A phone, with "Mobile friendly" on. Leave it off if it is no use there. Try Firefox as well as Chrome: Firefox for
   Android has no WebGPU, and Chrome refuses it on some chips, such as Samsung's Xclipse. Both should use WebGL2.
-  First try, on a Samsung phone: starts at once, 60 to 120 fps, and the keyboard opens. Still to check:
-  - Tapping the text opens the keyboard, and the prompt and the row of extra keys stay visible above it.
-  - Typing, swipe typing, autocorrect and Backspace reach the shell as they look. Ctrl, then C, stops `sleep 60`.
+  Works on a Samsung phone: starts at once, 60 to 120 fps, keyboard, swipe typing, autocorrect, Backspace, Ctrl+C,
+  `ping`, `upload` and `download`. Still to check:
   - Swiping scrolls, the buttons and menu work by touch, and sound starts.
-  - `upload` opens the picker, if need be after another tap.
-  - Turning the phone sideways, the frame rate, the start-up time, and how warm it gets.
+  - How warm it gets after ten minutes.
+  - An iPhone.
+- [ ] Set the orientation to portrait on itch.io. Sideways, the keyboard leaves about 1.5 cm for the terminal.
 - [ ] A computer with a real graphics card.
 
 ## The itch.io page

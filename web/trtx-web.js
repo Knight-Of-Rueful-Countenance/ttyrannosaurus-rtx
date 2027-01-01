@@ -16,7 +16,12 @@ function startShell() {
   shell.onmessage = ({ data: d }) => {
     if (d instanceof Uint8Array) shell_output(d);
     else if (d.error) say(`\r\nLinux went extinct: ${d.error}\r\n`);
-    else if (d.pick) pick(d.pick);
+    else if (d.toast) toast(d.toast);
+    else if (d.reset) {
+      shell.terminate();
+      say("\x1bc");
+      startShell();
+    } else if (d.pick) pick(d.pick);
     else if (d.arrived) toast(d.arrived.length === 1 ? `${d.arrived[0]} IS IN ~/files` : `${d.arrived.length} FILES ARE IN ~/files`);
     else if (d.save) save(d.save, d.data);
   };
@@ -126,6 +131,9 @@ addEventListener("paste", e => {
   if (t) pasted(t);
   e.preventDefault();
 });
+// Last chance to save files.
+addEventListener("visibilitychange", () => document.hidden && shell?.postMessage({ keep: true }));
+addEventListener("pagehide", () => shell?.postMessage({ keep: true }));
 const carrying = e => e.dataTransfer?.types.includes("Files");
 addEventListener("dragover", e => {
   e.preventDefault();

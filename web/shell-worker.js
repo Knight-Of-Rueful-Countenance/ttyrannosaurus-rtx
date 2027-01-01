@@ -1,6 +1,7 @@
 // A whole Linux PC, emulated by v86. We talk to it over two serial cables: the first is the
 // terminal, and the second tells it how big the window is. The Linux itself is in web/linux.
 import { V86 } from "./v86/libv86.mjs";
+import { openHome } from "./home.js";
 
 const enc = new TextEncoder();
 let size = { rows: 24, cols: 80 };
@@ -21,7 +22,13 @@ async function image() {
 }
 
 let pc = null;
-const start = linux => {
+let home = null;
+const start = ([linux, h, fresh]) => {
+  home = h;
+  home.fresh = fresh;
+  home.onfail = () => postMessage({ toast: "STORAGE IS FULL. NEW FILES WILL BE FORGOTTEN." });
+  home.onsync = () => tell("sync");
+  if (home.why) postMessage({ toast: home.why === "other tab" ? "ANOTHER TAB KEEPS YOUR FILES. THIS ONE FORGETS." : "THIS BROWSER WILL FORGET YOUR FILES" });
   pc = new V86({
     wasm_path: here("v86/v86.wasm"),
     bios: { url: here("v86/seabios.bin") },
@@ -35,7 +42,18 @@ const start = linux => {
     disable_keyboard: true,
     disable_mouse: true,
     disable_speaker: true,
-    autostart: true,
+    autostart: false,
+  });
+  pc.add_listener("emulator-loaded", () => {
+    home.attach(pc.fs9p);
+    // Linux sleeps while it waits for a file, and v86 would let it oversleep until the next clock tick, every time.
+    const files = pc.v86.cpu.devices.virtio_9p;
+    const reply = files.SendReply;
+    files.SendReply = r => {
+      reply.call(files, r);
+      if (pc.v86.idle) pc.v86.next_tick(0);
+    };
+    pc.run();
   });
 
   pc.add_listener("serial0-output-byte", b => {
@@ -55,13 +73,17 @@ const start = linux => {
     if (line.endsWith("ready")) {
       ready = true;
       fit();
+      // Not before: the home folder is not finished until then.
+      home.start();
     }
-    const [, what, who, about] = /^(ping|upload|download) (\d+) (.+)$/.exec(line) ?? [];
+    if (line === "synced") home.save(true);
+    const [, what, who, about] = /^(ping|upload|download|reset) (\d+) (.+)$/.exec(line) ?? [];
     if (what === "ping") {
       const [n, host] = about.split(" ");
       ping(host, n === "1").then(a => answer(who, a));
     }
     if (what === "upload") postMessage({ pick: who });
+    if (what === "reset") home.forget().then(() => postMessage({ reset: true }), e => answer(who, e.message));
     if (what === "download") send(who, about).then(() => answer(who, "ok"), () => answer(who, "failed"));
   });
 };
@@ -73,13 +95,15 @@ const answer = (who, what) => tell(`pong ${who} ${what}`);
 /** Puts files from the visitor's computer in ~/files. */
 async function receive({ files, who }) {
   const names = [];
+  const { id } = pc.fs9p.SearchPath("files");
+  if (id === -1) pc.fs9p.CreateDirectory("files", 0);
   for (const { name, data } of files) {
     // No folders, no hidden files, and nothing that would upset a serial cable.
     const clean = name.replace(/[/\\\x00-\x1f\x7f]/g, "_").replace(/^[.\s]+|\s+$/g, "").slice(-120) || "nameless";
     const [, stem, ext] = /^(.+?)((?:\.tar)?\.[^.]*)?$/.exec(clean);
     let free = clean;
-    for (let n = 2; await pc.read_file(free).then(() => true, () => false); n++) free = `${stem}-${n}${ext ?? ""}`;
-    await pc.create_file(free, data);
+    for (let n = 2; await pc.read_file(`files/${free}`).then(() => true, () => false); n++) free = `${stem}-${n}${ext ?? ""}`;
+    await pc.create_file(`files/${free}`, data);
     tell(`new ${free}`);
     names.push(free);
   }
@@ -89,7 +113,7 @@ async function receive({ files, who }) {
 
 /** Hands a file to the page, which saves it. usr/bin/download has left a copy for us. */
 async function send(who, name) {
-  const data = (await pc.read_file(`.out-${who}`)).slice();
+  const data = (await pc.read_file(`files/.out-${who}`)).slice();
   postMessage({ save: name, data }, [data.buffer]);
 }
 
@@ -123,8 +147,10 @@ onmessage = e => {
     if (ready) fit();
   }
   if (e.data.files && ready) receive(e.data).catch(err => console.error(err));
+  if (e.data.keep && ready) home.save();
   if (e.data.refused) answer(e.data.refused, "blocked");
   if (e.data.keys && ready) pc.serial_send_bytes(0, e.data.keys);
 };
-image().then(start).catch(e => postMessage({ error: e.message }));
+const fresh = fetch(here("v86/home.tar")).then(async r => r.ok ? new Uint8Array(await r.arrayBuffer()) : null).catch(() => null);
+Promise.all([image(), openHome(), fresh]).then(start).catch(e => postMessage({ error: e.message }));
 setTimeout(() => ready || postMessage({ error: "it never woke up. Reloading may help." }), 60000);

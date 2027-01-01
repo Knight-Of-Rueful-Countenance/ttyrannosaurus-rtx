@@ -1,0 +1,19 @@
+#!/bin/sh
+# Brings back the home folder that Linux came with.
+. /usr/lib/ask-page
+trap 'rm -f $me; exit 130' INT TERM
+if [ "$1" != -y ]; then
+	echo "This deletes everything of yours in ~, uploads included, and starts over."
+	echo "Amber, skins and regrets are kept."
+	printf 'Type yes to go ahead: '
+	read -r sure
+	[ "$sure" = yes ] || { echo "Nothing happened."; exit 1; }
+fi
+# If it works, we will not be here to read the answer.
+ask reset now 20
+rm -f $me
+case "$answer" in
+	"other tab") echo "factory-reset: another tab is looking after your files. Do it there." >&2 ;;
+	*) echo "factory-reset: the page would not let go of your files" >&2 ;;
+esac
+exit 1

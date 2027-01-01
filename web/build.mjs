@@ -57,6 +57,7 @@ function build() {
     if (/\.(html|js)$/.test(f)) fs.copyFileSync(path.join(import.meta.dirname, f), path.join(dist, f));
   }
   for (const f of Object.keys(FILES)) fs.copyFileSync(path.join(cache, f), path.join(dist, "v86", f));
+  fs.copyFileSync(path.join(cache, "home.tar"), path.join(dist, "v86/home.tar"));
   // The browser unpacks gzip in no time, and Linux arrives in a format that is quick for the emulated PC.
   fs.writeFileSync(path.join(dist, "v86/linux.bin.gz"), gzipSync(fs.readFileSync(path.join(cache, "linux.bin")), { level: 9 }));
 }
@@ -132,7 +133,7 @@ function serve(port) {
 }
 
 if (!process.argv.includes("--serve-only")) {
-  for (const [f, how] of [["linux.bin", ""], ["linux-licenses.txt", " --source"]]) {
+  for (const [f, how] of [["linux.bin", ""], ["home.tar", ""], ["linux-licenses.txt", " --source"]]) {
     if (!fs.existsSync(path.join(cache, f))) throw new Error(`No ${f} yet. On Linux or in WSL: sh web/linux/build.sh${how}`);
   }
   await fetchV86();

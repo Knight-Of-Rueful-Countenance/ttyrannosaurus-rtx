@@ -1,4 +1,5 @@
-[2J[HA real Linux, in your browser. Reload to undo everything.
+[2J[HA real Linux, in your browser. It remembers your files, until
+you type factory-reset.
 F1 is the menu. Try: ls, clear, rm README.txt, htop,
 nano diary.txt, invaders, apt list, and typing ls badly.
 Drop files here, or type upload. download gets them out.
