@@ -14,6 +14,7 @@ mod kitty;
 mod league;
 mod mesh;
 mod meta;
+mod mouse;
 mod music;
 mod pictures;
 mod pty;
@@ -179,6 +180,10 @@ pub struct Core {
     pub selection: Option<Selection>,
     /// The mouse button is down, and choosing text.
     dragging: bool,
+    /// Shift is down, which keeps the mouse for us when a program has asked for it.
+    pub shift: bool,
+    /// The button a program has been told is down, and the cell it last heard about.
+    told: (Option<u32>, (u16, u16)),
     /// When and where the mouse last went down, and how many times in a row.
     clicked: Option<(Instant, (i32, u16), u32)>,
 }
@@ -234,7 +239,7 @@ impl Core {
         }
         let quality = o.quality.or(sim.meta.picked);
         let audio = if o.script.is_some() { Audio::silent() } else { Audio::new(o.mute, o.music) };
-        Ok(Core { term: Term::spawn(&o.shell, rows, cols, cell_px(o.cell, lib.cell_w))?, sim, lib, audio, scroll: 0, quality: quality.unwrap_or(0), #[cfg(not(target_arch = "wasm32"))] judge: Default::default(), picked: quality.is_some(), dirty: true, prompt: None, clipboard: Default::default(), selection: None, dragging: false, clicked: None })
+        Ok(Core { term: Term::spawn(&o.shell, rows, cols, cell_px(o.cell, lib.cell_w))?, sim, lib, audio, scroll: 0, quality: quality.unwrap_or(0), #[cfg(not(target_arch = "wasm32"))] judge: Default::default(), picked: quality.is_some(), dirty: true, prompt: None, clipboard: Default::default(), selection: None, dragging: false, shift: false, told: (None, (0, 0)), clicked: None })
     }
 
     /// Line under the cursor, i.e. what is about to be executed, and the part of it before the cursor.
@@ -355,6 +360,24 @@ impl Core {
         }
     }
 
+    /// The mouse belongs to the program right now, rather than to us.
+    fn mouse_is_theirs(&self) -> bool {
+        mouse::wanted(self.term.parser.screen()) && !self.shift && self.scroll == 0 && !self.sim.wants_click()
+    }
+
+    fn tell(&mut self, e: mouse::Event) {
+        let (row, col) = self.sim.pointed();
+        let at = ((col as u16).min(self.term.cols - 1), row as u16);
+        // Moving within a letter is not news.
+        if matches!(e, mouse::Event::Move(_)) && at == self.told.1 {
+            return;
+        }
+        self.told.1 = at;
+        if let Some(b) = mouse::report(self.term.parser.screen(), e, at) {
+            self.term.write(&b);
+        }
+    }
+
     /// The left button went down: on something that wants to be clicked, or else on the text.
     /// Two clicks choose a word, three a line.
     pub fn mouse_down(&mut self) {
@@ -364,6 +387,11 @@ impl Core {
                 self.act(a);
             }
             return;
+        }
+        if self.mouse_is_theirs() {
+            self.selection = None;
+            self.told.0 = Some(mouse::LEFT);
+            return self.tell(mouse::Event::Press(mouse::LEFT));
         }
         let s = self.term.parser.screen_mut();
         let (row, col) = self.sim.pointed();
@@ -384,6 +412,10 @@ impl Core {
     }
 
     pub fn mouse_moved(&mut self) {
+        // What was pressed there is let go of there, wherever the mouse has been.
+        if self.told.0.is_some() || !self.dragging && self.mouse_is_theirs() {
+            return self.tell(mouse::Event::Move(self.told.0));
+        }
         if let (true, Some(x)) = (self.dragging, &self.selection) {
             let s = self.term.parser.screen_mut();
             let (row, col) = self.sim.pointed();
@@ -407,6 +439,10 @@ impl Core {
     /// Copies if there is something to copy, and pastes otherwise. Two fingers on a touchpad.
     pub fn right_click(&mut self) {
         self.dragging = false;
+        if self.mouse_is_theirs() {
+            self.tell(mouse::Event::Press(mouse::RIGHT));
+            return self.tell(mouse::Event::Release(mouse::RIGHT));
+        }
         // Not over a menu or a button, where nobody expects to be typing.
         if !self.sim.wants_click() && !self.copy_selected() {
             self.act(Action::Paste);
@@ -415,6 +451,9 @@ impl Core {
 
     pub fn mouse_up(&mut self) {
         self.dragging = false;
+        if let Some(b) = self.told.0.take() {
+            self.tell(mouse::Event::Release(b));
+        }
     }
 
     /// A key press: an open menu gets first refusal, everything else goes to the shell.
@@ -509,7 +548,12 @@ impl Core {
 
     /// Scroll back, or press the arrow keys in full-screen apps.
     pub fn wheel(&mut self, lines: i32) {
-        if self.term.parser.screen().alternate_screen() {
+        if self.mouse_is_theirs() {
+            // One notch is three lines.
+            for _ in 0..lines.unsigned_abs().div_ceil(3) {
+                self.tell(mouse::Event::Wheel { up: lines > 0 });
+            }
+        } else if self.term.parser.screen().alternate_screen() {
             let key: &[u8] = if lines > 0 { b"\x1b[A" } else { b"\x1b[B" };
             self.term.write(&key.repeat(lines.unsigned_abs() as usize));
         } else {
@@ -945,7 +989,12 @@ impl ApplicationHandler for App {
         match ev {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::Occluded(o) => self.occluded = o,
-            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            WindowEvent::ModifiersChanged(m) => {
+                self.mods = m.state();
+                if let Some(w) = &mut self.win {
+                    w.core.shift = self.mods.shift_key();
+                }
+            }
             WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
                 let key = event.physical_key;
                 if event.state == ElementState::Released {

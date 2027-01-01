@@ -39,6 +39,7 @@ to the shell.
 Drag to select text, double-click for a word, or triple-click for a line. **Ctrl+Shift+C** copies it, or the whole
 screen if nothing is selected, and **Ctrl+Shift+V** pastes. Right-click (two fingers on a touchpad) copies if something
 is selected and pastes if not. Ctrl +/- changes text size. The mouse wheel scrolls back.
+Programs that use the mouse themselves, such as `htop`, get it. Hold Shift to select text there anyway.
 
 ## Inside Windows Terminal
 
@@ -76,7 +77,7 @@ the letters. It scrolls along, and `clear` takes it down. Not on Windows yet, as
 them. No animations yet either.
 
 This also means that `trtx --kitty` runs inside TTYrannosaurus RTX, and inside that one, and so on. **F12** and **F2** go to
-the one you are typing in, the mouse stays with the one outside. Each has its own dinosaur, cookie and orchestra. Nobody
+the one you are typing in, and clicks go to whichever cookie is under the mouse. Each has its own dinosaur, cookie and orchestra. Nobody
 has found the bottom yet.
 
 ## Things that happen
