@@ -77,6 +77,7 @@ function licenses() {
   add("v86 (parts of it)", path.join(cache, "v86-LICENSE.MIT"));
   add("SeaBIOS and the VGA BIOS", path.join(cache, "bios-COPYING.LESSER"));
   add("DejaVu Sans Mono", path.join(root, "assets/fonts/DejaVu-LICENSE.txt"));
+  add("Noto Emoji", path.join(root, "assets/fonts/NotoEmoji-LICENSE.txt"));
   add("Comic Neue", path.join(root, "assets/fonts/ComicNeue-LICENSE.txt"));
   for (const p of meta.packages.filter(p => used.has(p.id) && p.name !== "ttyrannosaurus-rtx")) {
     list.push(`${p.name} ${p.version} (${p.license}) ${p.repository}`);

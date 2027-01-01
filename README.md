@@ -137,5 +137,5 @@ With two windows open, the last one to save wins.
 
 ## Licence
 
-[MIT](LICENSE). The downloads also carry the licences of everything they are built from. The Linux version
-includes the fonts DejaVu Sans Mono and Comic Neue; their licences are in `assets/fonts`.
+[MIT](LICENSE). The downloads also carry the licences of everything they are built from. The Linux and
+web versions include the fonts DejaVu Sans Mono, Comic Neue and Noto Emoji; their licences are in `assets/fonts`.

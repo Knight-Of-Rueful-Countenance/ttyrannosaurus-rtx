@@ -38,12 +38,14 @@ meta = json.load(open(sys.argv[1]))
 ids = {n["id"] for n in meta["resolve"]["nodes"]}
 lines = ["Rust standard library (MIT OR Apache-2.0)",
          "DejaVu Sans Mono Bold (Bitstream Vera licence) https://dejavu-fonts.github.io/",
+         "Noto Emoji Bold (OFL-1.1) https://github.com/googlefonts/noto-emoji",
          "Comic Neue Bold (OFL-1.1) https://github.com/crozynski/comicneue"]
 texts = {}
 def add(path, who):
     text = path.read_text("utf-8", "replace").replace("\r\n", "\n").strip()
     texts.setdefault(text, []).append(who)
 add(pathlib.Path("assets/fonts/DejaVu-LICENSE.txt"), "DejaVu Sans Mono Bold")
+add(pathlib.Path("assets/fonts/NotoEmoji-LICENSE.txt"), "Noto Emoji Bold")
 add(pathlib.Path("assets/fonts/ComicNeue-LICENSE.txt"), "Comic Neue Bold")
 for p in sorted(meta["packages"], key=lambda p: (p["name"], p["version"])):
     if p["id"] not in ids or p["name"] == "ttyrannosaurus-rtx":

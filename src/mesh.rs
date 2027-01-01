@@ -2,6 +2,7 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{vec2, vec3, Vec2, Vec3};
 use lyon_tessellation as lt;
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 #[repr(C)]
@@ -25,10 +26,10 @@ pub const COOKIE: u32 = 3;
 pub const CHIPS: u32 = 4;
 
 pub struct Library {
-    fonts: Vec<Vec<u8>>,
+    fonts: Vec<Cow<'static, [u8]>>,
     by_char: HashMap<(char, bool), Option<u32>>,
     /// The legendary reward. Falls back to the normal font where it is not installed.
-    comic_font: Option<Vec<u8>>,
+    comic_font: Option<Cow<'static, [u8]>>,
     pub comic: bool,
     pub meshes: Vec<Mesh>,
     pub verts: Vec<Vertex>,
@@ -64,8 +65,11 @@ const REX_ART: [&str; 17] = [
 ];
 
 /// Fonts to fall back on where Windows' own are missing. Linux distros all keep theirs somewhere else.
-#[cfg(not(windows))]
+#[cfg(any(not(windows), test))]
 const MONO: &[u8] = include_bytes!("../assets/fonts/DejaVuSansMono-Bold.ttf");
+/// Google's Noto Emoji at its boldest, without hints. Mostly for the poop.
+#[cfg(any(not(windows), test))]
+const EMOJI: &[u8] = include_bytes!("../assets/fonts/NotoEmoji-Bold.ttf");
 #[cfg(not(windows))]
 const COMIC: &[u8] = include_bytes!("../assets/fonts/ComicNeue-Bold.ttf");
 
@@ -76,10 +80,10 @@ impl Library {
         for f in ["consolab.ttf", "consola.ttf", "lucon.ttf", "seguisym.ttf", "seguiemj.ttf"] {
             names.push(format!("{win}\\Fonts\\{f}"));
         }
-        let found = names.iter().filter_map(|n| std::fs::read(n).ok());
+        let found = names.iter().filter_map(|n| std::fs::read(n).ok()).map(Cow::Owned);
         #[cfg(not(windows))]
-        let found = found.chain([MONO.to_vec()]);
-        let fonts: Vec<Vec<u8>> = found
+        let found = found.chain([MONO, EMOJI].map(Cow::Borrowed));
+        let fonts: Vec<Cow<[u8]>> = found
             .filter(|d| ttf_parser::Face::parse(d, 0).is_ok())
             .collect();
         let first = fonts.first().ok_or("no usable font found; pass --font path.ttf")?;
@@ -89,9 +93,9 @@ impl Library {
             .glyph_index('M')
             .and_then(|g| face.glyph_hor_advance(g))
             .unwrap_or(face.units_per_em() / 2) as f32;
-        let comic_font = ["comicbd.ttf", "comic.ttf"].iter().find_map(|f| std::fs::read(format!("{win}\\Fonts\\{f}")).ok());
+        let comic_font = ["comicbd.ttf", "comic.ttf"].iter().find_map(|f| std::fs::read(format!("{win}\\Fonts\\{f}")).ok()).map(Cow::Owned);
         #[cfg(not(windows))]
-        let comic_font = comic_font.or_else(|| Some(COMIC.to_vec()));
+        let comic_font = comic_font.or_else(|| Some(Cow::Borrowed(COMIC)));
         let mut lib = Library {
             cell_w: adv / line,
             scale_ref: face.units_per_em() as f32 / line,
@@ -384,4 +388,38 @@ impl ttf_parser::OutlineBuilder for Outline {
         }
     }
     fn close(&mut self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On Windows its own fonts have these, so a hole would only show elsewhere.
+    #[test]
+    fn bundled_fonts_have_every_symbol_in_the_game() {
+        let faces = [MONO, EMOJI].map(|f| ttf_parser::Face::parse(f, 0).unwrap());
+        let (mut dirs, mut code) = (vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")], vec![]);
+        while let Some(d) = dirs.pop() {
+            for f in std::fs::read_dir(d).unwrap().map(|f| f.unwrap().path()) {
+                match f.extension() {
+                    None => dirs.push(f),
+                    Some(x) if x == "rs" => code.push(std::fs::read_to_string(f).unwrap()),
+                    _ => {}
+                }
+            }
+        }
+        let mut seen = vec![];
+        for src in &code {
+            let src = src.split("mod tests").next().unwrap();
+            for line in src.lines().filter(|l| !l.trim_start().starts_with("//")) {
+                let escaped = line.split("\\u{").skip(1).filter_map(|x| char::from_u32(u32::from_str_radix(x.split_once('}')?.0, 16).ok()?));
+                for c in line.chars().filter(|c| !c.is_ascii()).chain(escaped) {
+                    assert!(faces.iter().any(|f| f.glyph_index(c).is_some()), "no {c:?} in the bundled fonts, for: {line}");
+                    seen.push(c);
+                }
+            }
+        }
+        // The poop meteor and the leaderboard button.
+        assert!(['\u{1F4A9}', '\u{1F3C6}'].iter().all(|c| seen.contains(c)), "looked in the wrong place");
+    }
 }
