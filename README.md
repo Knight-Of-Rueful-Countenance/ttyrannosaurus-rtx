@@ -74,7 +74,8 @@ a tab silent.
 
 Programs that use the kitty graphics protocol can show still images, so `kitten icat dinosaur.png` hangs a picture among
 the letters. It scrolls along, and `clear` takes it down. Programs that print sixels work too, such as `img2sixel` and
-ImageMagick's `convert dinosaur.png sixel:-`. Not on Windows yet, as its console throws pictures away before we see them. No animations yet either.
+ImageMagick's `convert dinosaur.png sixel:-`. On Windows that takes the `conpty.dll` and `OpenConsole.exe` that come with the download,
+as the console in Windows throws pictures away before we see them. No animations yet either.
 
 This also means that `trtx --kitty` (or `--sixel`) runs inside TTYrannosaurus RTX, and inside that one, and so on. **F12** and **F2** go to
 the one you are typing in, and clicks go to whichever cookie is under the mouse. Each has its own dinosaur, cookie and orchestra. Nobody

@@ -44,8 +44,10 @@ foreach ($p in $meta.packages | Where-Object { $ids[$_.id] -and $_.name -ne 'tty
         $texts[$t] += "$($p.name) $($p.version)"
     }
 }
+$list += 'Windows Console: conpty.dll and OpenConsole.exe (MIT) https://github.com/microsoft/terminal'
+$texts[[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'console-LICENSE.txt')).Replace("`r`n", "`n").Trim()] = @('Windows Console')
 $all = $texts.Keys -join "`n"
-foreach ($need in 'Apache License', 'Boost Software License', 'Permission is hereby granted, free of charge') {
+foreach ($need in 'Microsoft Corporation', 'Apache License', 'Boost Software License', 'Permission is hereby granted, free of charge') {
     if (-not $all.Contains($need)) { throw "licence text missing: $need" }
 }
 $rule = '=' * 78
@@ -59,6 +61,7 @@ $zip = Join-Path $build "$name.zip"
 foreach ($old in $stage, $zip, "$stage-check") { if (Test-Path $old) { Remove-Item -Recurse -Force $old } }
 New-Item -ItemType Directory $stage | Out-Null
 Copy-Item $exe $stage
+& (Join-Path $PSScriptRoot 'console.ps1') $stage
 Copy-Item LICENSE (Join-Path $stage 'LICENSE.txt')
 Copy-Item release\README.txt $stage
 [IO.File]::WriteAllText((Join-Path $stage 'THIRD-PARTY-LICENSES.txt'), ($notice -join "`n").Replace("`n", "`r`n"))
@@ -67,7 +70,7 @@ Compress-Archive $stage $zip
 # Compress-Archive can skip a locked file without failing, so unpack it and run what is really inside.
 Expand-Archive $zip "$stage-check"
 $inside = Join-Path "$stage-check" $name
-foreach ($f in 'trtx.exe', 'README.txt', 'LICENSE.txt', 'THIRD-PARTY-LICENSES.txt') {
+foreach ($f in 'trtx.exe', 'conpty.dll', 'OpenConsole.exe', 'README.txt', 'LICENSE.txt', 'THIRD-PARTY-LICENSES.txt') {
     $a = (Get-FileHash (Join-Path $stage $f)).Hash
     if ((Get-FileHash (Join-Path $inside $f)).Hash -ne $a) { throw "$f is wrong in the zip" }
 }

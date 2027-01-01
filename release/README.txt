@@ -2,6 +2,9 @@ TTYrannosaurus RTX
 A terminal emulator where every character is a 3D object.
 
 START     Unzip the folder somewhere it can stay, then run trtx.exe.
+          Keep conpty.dll and OpenConsole.exe next to it: they are a newer
+          Windows console, by Microsoft, and without them there are no
+          pictures.
           Windows may say it does not recognise the app, because it is not
           signed. Choose "More info", then "Run anyway".
 

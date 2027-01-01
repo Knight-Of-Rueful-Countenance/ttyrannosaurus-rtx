@@ -23,9 +23,42 @@ mod native {
         PtySize { rows, cols, pixel_width: px(cols, cell.0), pixel_height: px(rows, cell.1) }
     }
 
+    /// portable-pty prefers a conpty.dll over the one in Windows, and so do we: ours lets pictures through. But it
+    /// takes the first one it finds, and somebody could leave one lying in the current folder. So load the one next
+    /// to us by its full path, which settles it, or make sure that none is found.
+    #[cfg(windows)]
+    fn with_our_console<T>(open: impl FnOnce() -> T) -> T {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::System::LibraryLoader::{LoadLibraryExW, SetDllDirectoryW, LOAD_WITH_ALTERED_SEARCH_PATH};
+        let ours = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("conpty.dll")));
+        // Without its other half it would start the console of Windows, which may not understand it.
+        let ours = ours.filter(|p| p.is_file() && p.with_file_name("OpenConsole.exe").is_file());
+        let loaded = ours.is_some_and(|p| {
+            let name: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
+            unsafe { !LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH).is_null() }
+        });
+        if loaded {
+            return open();
+        }
+        // An empty name takes the current folder off the list, and nothing at all puts it back.
+        let path = std::env::var_os("PATH");
+        unsafe { SetDllDirectoryW([0].as_ptr()) };
+        std::env::set_var("PATH", "");
+        let r = open();
+        if let Some(p) = path {
+            std::env::set_var("PATH", p);
+        }
+        unsafe { SetDllDirectoryW(std::ptr::null()) };
+        r
+    }
+
     impl Pty {
         pub fn spawn(shell: &[String], rows: u16, cols: u16, cell: (u32, u32)) -> Result<Self, String> {
-            let pair = native_pty_system().openpty(size(rows, cols, cell)).map_err(|e| e.to_string())?;
+            let open = || native_pty_system().openpty(size(rows, cols, cell)).map_err(|e| e.to_string());
+            #[cfg(windows)]
+            let pair = with_our_console(open)?;
+            #[cfg(not(windows))]
+            let pair = open()?;
             let mut cmd = if shell.is_empty() {
                 if cfg!(windows) {
                     let mut c = CommandBuilder::new("powershell.exe");

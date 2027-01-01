@@ -85,6 +85,8 @@ pub struct Term {
     last_output: Instant,
     /// Set after a resize until the screen has been re-read from the console.
     resized: Option<Instant>,
+    /// The console asked where the cursor is, and we do not know until then.
+    owed: bool,
     /// Output that showed up while the console was being re-read.
     pending: Option<Vec<u8>>,
 }
@@ -119,6 +121,7 @@ impl Term {
             cols,
             last_output: Instant::now(),
             resized: None,
+            owed: false,
             pending: None,
         }
     }
@@ -213,6 +216,18 @@ impl Term {
         None
     }
 
+    fn say_where(&mut self) {
+        let (r, c) = self.parser.screen().cursor_position();
+        self.write(format!("\x1b[{};{}R", r + 1, c + 1).as_bytes());
+    }
+
+    /// Width and height of a character, in the pixels that pictures are measured in. The console of Windows moves the
+    /// cursor past a picture as if a row were 20 high, like on a VT340, and we have to end up in the same place.
+    fn dots(&self) -> (u32, u32) {
+        let (w, h) = self.cell;
+        if cfg!(windows) { ((w * 20 / h.max(1)).max(1), 20) } else { (w, h) }
+    }
+
     /// Put text on the screen, and answer any questions in it.
     fn print(&mut self, text: &[u8]) {
         let old = self.tail.len();
@@ -222,12 +237,15 @@ impl Term {
         // ConPTY refuses to start until somebody answers its cursor position query.
         let asked = |q: &[u8], t: &[u8]| t.windows(q.len()).enumerate().any(|(i, w)| w == q && i + q.len() > old);
         if asked(b"\x1b[6n", &self.tail) {
-            let (r, c) = self.parser.screen().cursor_position();
-            let reply = format!("\x1b[{};{}R", r + 1, c + 1);
-            self.write(reply.as_bytes());
+            // The newer one also asks after a resize, and takes our word for it.
+            if cfg!(windows) && self.resized.is_some() {
+                self.owed = true;
+            } else {
+                self.say_where();
+            }
         }
         // Sizes in pixels, of everything and of a character, for programs with pictures.
-        let (w, h) = self.cell;
+        let (w, h) = self.dots();
         if asked(b"\x1b[14t", &self.tail) {
             let reply = format!("\x1b[4;{};{}t", h * self.rows as u32, w * self.cols as u32);
             self.write(reply.as_bytes());
@@ -248,7 +266,7 @@ impl Term {
             self.write(b"\x1b[?1;0;1024S");
         }
         if asked(b"\x1b[?2;1;0S", &self.tail) || asked(b"\x1b[?2;4;0S", &self.tail) {
-            let (w, h) = self.pixels();
+            let (w, h) = (w * self.cols as u32, h * self.rows as u32);
             self.write(format!("\x1b[?2;0;{w};{h}S").as_bytes());
         }
         for w in self.tail.windows(6).skip((old + 1).saturating_sub(6)) {
@@ -277,17 +295,18 @@ impl Term {
             };
             any = true;
             self.last_output = Instant::now();
+            let dots = self.dots();
             // In order, as programs find out what we can do by what gets answered first.
             for piece in pieces {
                 let Some(piece) = self.sort(piece) else { continue };
                 match piece {
                     Piece::Text(t) => self.print(&t),
                     Piece::Command(c) => {
-                        if let Some(reply) = self.pictures.command(&c, &mut self.parser, self.cell) {
+                        if let Some(reply) = self.pictures.command(&c, &mut self.parser, dots) {
                             self.write(&reply);
                         }
                     }
-                    Piece::Sixel(s) => self.pictures.sixel(&s, &mut self.parser, self.cell, self.fixed),
+                    Piece::Sixel(s) => self.pictures.sixel(&s, &mut self.parser, dots, self.fixed),
                     Piece::Open | Piece::Close | Piece::Home => {}
                 }
             }
@@ -311,11 +330,17 @@ impl Term {
                 if self.pending.is_none() {
                     self.resized = None;
                     if let Some(p) = paint {
+                        // The console has never heard of pictures.
+                        let hung = self.pictures.hung(self.parser.screen());
                         self.parser.process(&p);
+                        self.pictures.rehang(&hung, &mut self.parser);
                         any = true;
                     }
                 }
             }
+        }
+        if self.resized.is_none() && std::mem::take(&mut self.owed) {
+            self.say_where();
         }
         any
     }

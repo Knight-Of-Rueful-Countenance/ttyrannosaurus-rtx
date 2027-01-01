@@ -375,6 +375,16 @@ fn mark(s: &Screen, row: u16, col: u16) -> Option<(u32, u32, u32)> {
     Some((n / ROWS, n % ROWS, c as u32 - MARK))
 }
 
+/// The text and the pictures on a screen: for each, the row and column of its corner, and which of its rows are there.
+pub struct Hung {
+    text: Vec<String>,
+    slots: BTreeMap<u32, (i32, i32, u32, u32)>,
+}
+
+fn lines(s: &Screen) -> Vec<String> {
+    s.rows(0, s.size().1).map(|r| plain(&r).trim_end().to_string()).collect()
+}
+
 impl Pictures {
     /// Carry out a command. `cell` is the size of one in pixels. Returns what to tell the program.
     pub fn command<C: vt100::Callbacks>(&mut self, c: &[u8], term: &mut vt100::Parser<C>, cell: (u32, u32)) -> Option<Vec<u8>> {
@@ -588,6 +598,65 @@ impl Pictures {
         }
     }
 
+    /// Where everything is, for `rehang`.
+    pub fn hung(&self, s: &Screen) -> Hung {
+        let mut h = Hung { text: lines(s), slots: BTreeMap::new() };
+        if self.placed.is_empty() {
+            return h;
+        }
+        let (rows, cols) = s.size();
+        for (r, c) in (0..rows).flat_map(|r| (0..cols).map(move |c| (r, c))) {
+            let Some((slot, pr, pc)) = mark(s, r, c) else { continue };
+            let e = h.slots.entry(slot).or_insert((r as i32 - pr as i32, c as i32 - pc as i32, pr, pr));
+            (e.2, e.3) = (e.2.min(pr), e.3.max(pr));
+        }
+        h
+    }
+
+    /// Put the pictures back after the text has been written again, which may have moved it. Each goes where the
+    /// text around it went, as long as there is room.
+    pub fn rehang<C: vt100::Callbacks>(&self, hung: &Hung, term: &mut vt100::Parser<C>) {
+        let (rows, cols) = term.screen().size();
+        let (rows, text) = (rows as i32, lines(term.screen()));
+        let filled = |t: &[String], r: i32| usize::try_from(r).ok().and_then(|r| t.get(r)).is_some_and(|t| !t.is_empty());
+        let mut out = String::new();
+        for (slot, (top, left, p0, p1)) in &hung.slots {
+            let Some(p) = self.placed.get(slot) else { continue };
+            let left = *left.max(&0) as u16;
+            let wide = (p.off[0] + p.size[0] - 0.01).ceil().clamp(1.0, ROWS as f32).min(cols.saturating_sub(left) as f32) as u16;
+            let (first, last) = (top + *p0 as i32, top + *p1 as i32);
+            let room = |d: i32| {
+                first + d >= 0 && last + d < rows && (first + d..=last + d).all(|r| {
+                    (left..left + wide).all(|c| term.screen().cell(r as u16, c).is_none_or(|c| c.contents().trim().is_empty()))
+                })
+            };
+            // The first text below it says where it went. Lines may have been wrapped differently, but start the same.
+            let below = (last + 1..hung.text.len() as i32).find(|r| filled(&hung.text, *r));
+            let above = (0..first).rev().find(|r| filled(&hung.text, *r));
+            let fits = |d: i32| match (below, above) {
+                (Some(r), _) => filled(&text, r + d) && {
+                    let (a, b) = (&hung.text[r as usize], &text[(r + d) as usize]);
+                    a.chars().zip(b.chars()).all(|(a, b)| a == b)
+                },
+                (None, Some(r)) => filled(&text, r + d),
+                _ => true,
+            };
+            let nearest = || (0..rows).flat_map(|d| [d, -d]);
+            let Some(d) = nearest().find(|d| room(*d) && fits(*d)).or_else(|| Some(0).filter(|d| room(*d))) else { continue };
+            for pr in *p0..=*p1 {
+                let [_, a, b, c] = (slot * ROWS + pr).to_be_bytes();
+                out += &format!("\x1b[{};{}H\x1b[38;2;{a};{b};{c}m", top + pr as i32 + d + 1, left + 1);
+                out.extend((0..wide as u32).filter_map(|c| char::from_u32(MARK + c)));
+            }
+        }
+        if !out.is_empty() {
+            let (r, c) = term.screen().cursor_position();
+            let pen = term.screen().attributes_formatted();
+            term.process(format!("\x1b[m{out}\x1b[{};{}H", r + 1, c + 1).as_bytes());
+            term.process(&pen);
+        }
+    }
+
     /// What to draw, furthest back first.
     pub fn shown(&self, s: &Screen) -> Vec<Shown> {
         if self.placed.is_empty() {
@@ -745,6 +814,33 @@ mod tests {
         r.text("\x1b[H\x1b[2J");
         assert!(r.shown().is_empty());
         assert!(!plain(&r.term.screen().contents()).contains(is_mark));
+    }
+
+    #[test]
+    fn pictures_survive_when_the_text_is_written_again() {
+        let set = |r: &mut Rig| {
+            r.text("a long line\r\n");
+            r.run(&format!("a=T,{}", black(30, 40)));
+            r.text("\r\nbelow it");
+            assert_eq!(r.shown(), [([0.0, 1.0, 3.0, 3.0], ALL)]);
+        };
+        for (after, want) in [
+            ("a long line\r\n\r\n\r\nbelow it", Some(1.0)),
+            ("a long\r\n line\r\n\r\n\r\nbelow\r\n it", Some(2.0)),
+            ("\r\n\r\nbelow it", Some(0.0)),
+            ("something\r\n\r\n\r\nelse", Some(1.0)),
+            ("no\r\nroom\r\nhere", None),
+        ] {
+            let mut r = Rig::new();
+            set(&mut r);
+            let hung = r.pics.hung(r.term.screen());
+            r.text("\x1b[H\x1b[2J");
+            r.text(after);
+            let at = r.term.screen().cursor_position();
+            r.pics.rehang(&hung, &mut r.term);
+            assert_eq!(r.shown().first().map(|s| s.0), want.map(|y| [0.0, y, 3.0, y + 2.0]), "{after:?}");
+            assert_eq!(r.term.screen().cursor_position(), at);
+        }
     }
 
     #[test]
