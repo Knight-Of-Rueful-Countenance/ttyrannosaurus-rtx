@@ -23,7 +23,7 @@ Needs `rustup target add wasm32-unknown-unknown` and the `wasm-bindgen` program,
 ## Publishing
 
 Linux, BusyBox, git and others in the image are GPL: whoever hands out the image has to offer its source too. So
-**every release of `trtx-web.zip` needs `trtx-web-linux-source.tar`, from the same build, on the same GitHub release.**
+**every release of `trtx-web.zip` needs `trtx-web-linux-source.tar`, from the same build, on the same GitHub release and on itch.io.**
 The licence file in the zip points there.
 
 What to test once it is on itch.io is in [RELEASING.md](../release/RELEASING.md).

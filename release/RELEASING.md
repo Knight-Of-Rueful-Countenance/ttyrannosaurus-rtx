@@ -15,7 +15,7 @@
 3. Tag it with the same version and push the tag: `git tag v0.0.67`, then `git push origin v0.0.67`.
 4. GitHub Actions tests, builds and leaves a **draft** release. Do not make the release by hand first. The "Source code" files are GitHub's own and cannot be removed. Download its zip and `.tar.gz`, play them, then publish.
    Paste in `release/notes-<version>.md`, and add `trtx-web.zip` and `trtx-web-linux-source.tar` before publishing.
-5. Upload the same files, except the source, to itch.io and post `release/devlog-<version>.html`.
+5. Upload the same files, `trtx-web-linux-source.tar` included, to itch.io and post `release/devlog-<version>.html`.
 
 ## The web version on itch.io
 
@@ -27,7 +27,8 @@ Uploading:
 - [ ] Set "Kind of project" to HTML. The real page says Downloadable, and needs the same change when this goes live.
   Check that the Windows and Linux downloads are still offered there.
 - [ ] Upload `target/trtx-web.zip` and tick "This file will be played in the browser".
-- [ ] Put `trtx-web-linux-source.tar` from the same build on the matching GitHub release. The licences require it.
+- [ ] Upload `trtx-web-linux-source.tar` from the same build here too, with no platform ticked, and put it on the matching
+  GitHub release. GPLv2 asks for the source in the same place as the program, so each page that has the zip needs it.
 - [ ] Choose a frame size where the text is readable, and turn on the fullscreen button.
 
 Most likely to be blocked by the frame:
@@ -69,7 +70,7 @@ Never tried anywhere yet:
 | Setting | Value |
 |---|---|
 | Kind of project | HTML, from 0.0.68 on. Mobile friendly, portrait, fullscreen button on |
-| Upload | The zip from the GitHub release, ticked as Windows, the `.tar.gz`, ticked as Linux, and `trtx-web.zip`, ticked as played in the browser |
+| Upload | The zip from the GitHub release, ticked as Windows, the `.tar.gz`, ticked as Linux, `trtx-web.zip`, ticked as played in the browser, and `trtx-web-linux-source.tar`, with nothing ticked |
 | Tagline | A real terminal where every letter is a 3D object and the cursor is a dinosaur |
 | Price | To decide: no payments, or free with donations |
 | Generative AI | Yes for code. Music and sound come from that code |
