@@ -14,7 +14,8 @@
    For Linux, run `bash tools/package.sh` on Linux or in WSL.
 3. Tag it with the same version and push the tag: `git tag v0.0.67`, then `git push origin v0.0.67`.
 4. GitHub Actions tests, builds and leaves a **draft** release. Do not make the release by hand first. The "Source code" files are GitHub's own and cannot be removed. Download its zip and `.tar.gz`, play them, then publish.
-5. Upload those same files to itch.io and write a short devlog.
+   Paste in `release/notes-<version>.md`, and add `trtx-web.zip` and `trtx-web-linux-source.tar` before publishing.
+5. Upload the same files, except the source, to itch.io and post `release/devlog-<version>.html`.
 
 ## The web version on itch.io
 
@@ -67,8 +68,8 @@ Never tried anywhere yet:
 
 | Setting | Value |
 |---|---|
-| Kind of project | Downloadable |
-| Upload | The zip from the GitHub release, ticked as Windows, and the `.tar.gz`, ticked as Linux |
+| Kind of project | HTML, from 0.0.68 on. Mobile friendly, portrait, fullscreen button on |
+| Upload | The zip from the GitHub release, ticked as Windows, the `.tar.gz`, ticked as Linux, and `trtx-web.zip`, ticked as played in the browser |
 | Tagline | A real terminal where every letter is a 3D object and the cursor is a dinosaur |
 | Price | To decide: no payments, or free with donations |
 | Generative AI | Yes for code. Music and sound come from that code |
