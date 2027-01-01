@@ -361,8 +361,9 @@ impl Gpu {
         }
     }
 
-    fn upload(&self, p: &Picture) -> wgpu::BindGroup {
-        let levels = p.w.max(p.h).ilog2() + 1;
+    fn upload(&self, p: &Picture, shrunk: bool) -> wgpu::BindGroup {
+        // Smaller copies take time, and a video has none to spare.
+        let levels = if shrunk { p.w.max(p.h).ilog2() + 1 } else { 1 };
         let tex = self.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d { width: p.w, height: p.h, depth_or_array_layers: 1 },
@@ -383,7 +384,9 @@ impl Gpu {
                 wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None },
                 wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
             );
-            small = halve(px, w as usize, h as usize);
+            if level + 1 < levels {
+                small = halve(px, w as usize, h as usize);
+            }
             (w, h) = ((w / 2).max(1), (h / 2).max(1));
         }
         let view = tex.create_view(&Default::default());
@@ -418,7 +421,7 @@ impl Gpu {
         self.textures.retain(|uid, _| pictures.iter().any(|p| p.picture.uid == *uid));
         for p in pictures {
             if !self.textures.contains_key(&p.picture.uid) {
-                self.textures.insert(p.picture.uid, self.upload(&p.picture));
+                self.textures.insert(p.picture.uid, self.upload(&p.picture, p.shrunk));
             }
         }
         // Just behind the letters, each a hair in front of the one before.

@@ -116,6 +116,10 @@ impl Term {
         if asked(b"\x1b[16t", &self.tail) {
             self.write(format!("\x1b[6;{h};{w}t").as_bytes());
         }
+        // "Are you done?" Our own --kitty and --sixel wait for this after every frame.
+        if asked(b"\x1b[5n", &self.tail) {
+            self.write(b"\x1b[0n");
+        }
         if asked(b"\x1b[c", &self.tail) || asked(b"\x1b[0c", &self.tail) {
             self.write(b"\x1b[?62;22c");
         }

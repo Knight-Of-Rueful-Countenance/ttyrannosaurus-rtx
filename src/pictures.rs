@@ -55,6 +55,7 @@ struct Placement {
     /// In cells: how far it is from the corner of the first one, and how big.
     off: [f32; 2],
     size: [f32; 2],
+    shrunk: bool,
 }
 
 /// A picture, or what is left of it, on the screen.
@@ -66,6 +67,8 @@ pub struct Shown {
     /// The same edges, as fractions of the picture.
     pub part: [f32; 4],
     pub z: i32,
+    /// Noticeably smaller than it really is, which takes some care to draw.
+    pub shrunk: bool,
     /// Which placement this is, and the row its top belongs on, which can be above the screen.
     slot: u32,
     top: i32,
@@ -420,6 +423,7 @@ impl Pictures {
             (false, true) => [r * ch * sw / sh / cw, r],
             _ => [sw / cw, sh / ch],
         };
+        let shrunk = (sw / size[0] / cw).max(sh / size[1] / ch) > 1.25;
         let off = [(k.num(b'X') as f32 / cw).min(1.0), (k.num(b'Y') as f32 / ch).min(1.0)];
         let cells = |i: usize| (off[i] + size[i] - 0.01).ceil().clamp(1.0, ROWS as f32) as u16;
         let (row, col) = term.screen().cursor_position();
@@ -443,7 +447,7 @@ impl Pictures {
         let slot = self.next_slot;
         self.next_slot = (slot + 1) % SLOTS;
         let z = k.0.get(&b'z').and_then(|z| z.parse().ok()).unwrap_or(0);
-        self.placed.insert(slot, Placement { picture, id, p, z, part: [x / w, y / h, (x + sw) / w, (y + sh) / h], off, size });
+        self.placed.insert(slot, Placement { picture, id, p, z, part: [x / w, y / h, (x + sw) / w, (y + sh) / h], off, size, shrunk });
 
         let pen = term.screen().attributes_formatted();
         let mut out = String::from("\x1b[m");
@@ -529,6 +533,7 @@ impl Pictures {
                     at: [e[0] + col as f32, e[1] + row as f32, e[2] + col as f32, e[3] + row as f32],
                     part: [part(e[0], 0), part(e[1], 1), part(e[2], 0), part(e[3], 1)],
                     z: p.z,
+                    shrunk: p.shrunk,
                     slot,
                     top: row,
                     off: 0.0,

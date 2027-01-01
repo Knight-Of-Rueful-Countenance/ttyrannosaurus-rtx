@@ -75,6 +75,10 @@ Programs that use the kitty graphics protocol can show still images, so `kitten 
 the letters. It scrolls along, and `clear` takes it down. Not on Windows yet, as its console throws pictures away before we see
 them. No animations yet either.
 
+This also means that `trtx --kitty` runs inside TTYrannosaurus RTX, and inside that one, and so on. **F12** and **F2** go to
+the one you are typing in, the mouse stays with the one outside. Each has its own dinosaur, cookie and orchestra. Nobody
+has found the bottom yet.
+
 ## Things that happen
 
 - Typed letters fall from orbit. Backspaced letters explode. Fast typing builds a combo.

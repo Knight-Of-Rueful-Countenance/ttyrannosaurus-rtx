@@ -382,6 +382,11 @@ mod tty {
             self.output.write_all(b).map_err(|e| e.to_string())
         }
 
+        /// Windows ends us by itself when the tab is closed.
+        pub fn closed(&self) -> bool {
+            false
+        }
+
         /// Only the first answer counts: Windows Terminal pretends its cells never change size.
         pub fn cell(&self) -> Option<(u32, u32)> {
             None
@@ -415,7 +420,14 @@ mod tty {
     use std::fs::File;
     use std::io::{Read, Write};
     use std::os::fd::AsRawFd;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{channel, Receiver};
+
+    static CLOSED: AtomicBool = AtomicBool::new(false);
+
+    extern "C" fn close(_: libc::c_int) {
+        CLOSED.store(true, Ordering::Relaxed);
+    }
 
     /// The tab we live in. Puts everything back when dropped.
     pub struct Host {
@@ -439,6 +451,11 @@ mod tty {
                 libc::cfmakeraw(&mut raw);
                 if libc::tcsetattr(tty.as_raw_fd(), libc::TCSANOW, &raw) != 0 {
                     return Err(gone(std::io::Error::last_os_error()));
+                }
+                // Closing the tab would end us on the spot, with a frame still in shared memory and the
+                // save not written. The shell gets the usual behaviour back when it starts.
+                for s in [libc::SIGHUP, libc::SIGTERM] {
+                    libc::signal(s, close as extern "C" fn(libc::c_int) as libc::sighandler_t);
                 }
                 let stderr = libc::fcntl(2, libc::F_DUPFD_CLOEXEC, 3);
                 libc::dup2(null.as_raw_fd(), 2);
@@ -470,6 +487,11 @@ mod tty {
 
         pub fn write(&mut self, b: &[u8]) -> Result<(), String> {
             self.tty.write_all(b).map_err(|e| e.to_string())
+        }
+
+        /// The tab is gone, or somebody asked us to go.
+        pub fn closed(&self) -> bool {
+            CLOSED.load(Ordering::Relaxed)
         }
 
         fn window(&self) -> libc::winsize {
@@ -695,7 +717,7 @@ mod host {
 
         let start = Instant::now();
         let (mut last, mut fps, mut sent) = (Instant::now(), 30.0f32, 0);
-        while !core.term.exited() {
+        while !core.term.exited() && !host.closed() {
             let dt = last.elapsed().as_secs_f32();
             last = Instant::now();
             fps += (1.0 / dt.max(1e-3) - fps) * 0.08;
