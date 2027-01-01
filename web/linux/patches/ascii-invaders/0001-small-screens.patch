@@ -1,0 +1,132 @@
+Play on small screens too, such as phones. The original wants 80 columns and 20 rows.
+
+--- a/invaders.c
++++ b/invaders.c
+@@ -141,6 +141,12 @@
+ int removeBomb(struct Bomb *b);
+ void freeBombs();
+ void moveAliensDown();
++void screenResized();
++
++// Changed for TTYrannosaurus RTX, 2027: also playable on screens the size of a phone.
++#define COMPACT (COLS < 80 || LINES < 20)
++#define MIN_COLS 30
++#define MIN_LINES 13
+ 
+ int main(int argc, char **argv) {
+ 
+@@ -192,6 +198,11 @@
+ 
+     for (;;) {
+         switch(getch()) {
++#ifdef KEY_RESIZE
++            case KEY_RESIZE:
++                    screenResized();
++                    break;
++#endif
+             case 'q':   
+                     cleanUp(0);
+                     break;
+@@ -582,7 +593,7 @@
+         }
+         paintShelters();
+     }
+-    if (lastLine == gunnerTop) {
++    if (lastLine >= gunnerTop) {
+         // blow up gunner if not already blowing up
+         if (game.state != STATE_EXPLODE) {
+             game.state = STATE_EXPLODE;
+@@ -691,7 +702,8 @@
+ #endif
+     if (aliens.y > 0) {
+         move(0, 0);
+-        printw("Ascii-Invaders  Score: %d   Lives remaining: %d", game.score, 
++        printw(COMPACT ? "Score: %d   Lives: %d"
++                : "Ascii-Invaders  Score: %d   Lives remaining: %d", game.score,
+                 game.lives);
+     }
+ }
+@@ -771,12 +783,16 @@
+ void initGame() {
+ 
+     // how many aliens?
+-    if (COLS < 80 || LINES < 20) {
++    if (COLS < MIN_COLS || LINES < MIN_LINES) {
++        // after endwin, or it disappears together with the game
++        endwin();
+         fprintf(stderr, "Terminal size too small to play Ascii Invaders.\n");
+-        cleanUp(0);
++        exit(EXIT_FAILURE);
+     }
+-    aliens.cols = (COLS / ALIEN_WIDTH) - 4;
++    aliens.cols = (COLS / ALIEN_WIDTH) - (COMPACT ? 2 : 4);
+     aliens.rows = (LINES / ALIEN_HEIGHT) - 4;
++    if (COMPACT && aliens.rows < 2) aliens.rows = 2;
++    if (COMPACT && aliens.rows > 5) aliens.rows = 5;
+     aliens.table = malloc(aliens.cols * aliens.rows * sizeof(int));
+     gun.shields = malloc(game.screenCols * SHELTER_HEIGHT);
+     if (aliens.table == NULL || gun.shields == NULL) {
+@@ -785,7 +801,63 @@
+     }
+ }
+ 
++/**
++ * The screen changed size, for example because a phone's keyboard appeared.
++ */
++void screenResized() {
++    sigset_t alarm, before;
++    sigemptyset(&alarm);
++    sigaddset(&alarm, SIGALRM);
++    sigprocmask(SIG_BLOCK, &alarm, &before);
++    if (COLS != game.screenCols || COLS < MIN_COLS || LINES < MIN_LINES
++            || game.state == STATE_INTRO || game.state == STATE_GAMEOVER) {
++        // the shields no longer fit, or there is no game to save
++        freeBombs();
++        free(aliens.table);
++        free(gun.shields);
++        game.screenCols = COLS;
++        initGame();
++        game.state = STATE_INTRO;
++        paintIntro();
++    } else {
++        // the aliens repaint themselves
++        clear();
++        freeBombs();
++        gun.missile.y = 0;
++        paintShelters();
++        if (game.timer >= GUNNER_ENTRANCE) paintGunner();
++        paintScore();
++        refresh();
++    }
++    sigprocmask(SIG_SETMASK, &before, NULL);
++}
++
++void paintCompactIntro() {
++    const char **who[] = { alienMa, alien30, alien20, alien10 };
++    const char *points[] = { "= ?  points", "= 30 points", "= 20 points", "= 10 points" };
++    int i, step = LINES < 15 ? 2 : 3;
++    clear();
++#ifdef USE_COLORS
++    if (has_colors()) attron(COLOR_PAIR(1));
++#endif
++    mvprintw(0, (COLS - 14) / 2, "ASCII INVADERS");
++    mvprintw(LINES - 1, (COLS - 28) / 2, "SPACE fire, < > move, Q quit");
++    for (i = 0; i < 4; i++) {
++#ifdef USE_COLORS
++        if (has_colors()) attron(COLOR_PAIR(i == 0 ? 2 : 4));
++#endif
++        mvprintw(2 + i * step, (COLS / 2) - 8, "%s", who[i][0]);
++        mvprintw(3 + i * step, (COLS / 2) - 8, "%s", who[i][1]);
++        mvprintw(2 + i * step, (COLS / 2), "%s", points[i]);
++    }
++    refresh();
++}
++
+ void paintIntro() {
++    if (COMPACT) {
++        paintCompactIntro();
++        return;
++    }
+     clear();
+ 
+ #ifdef USE_COLORS

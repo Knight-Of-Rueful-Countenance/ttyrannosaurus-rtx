@@ -46,8 +46,10 @@ fi
 # Buildroot does not notice changes in these by itself.
 [ ! -d output/target ] || cmp -s external/linux.config output/last.config || mk linux-dirclean
 [ ! -d output/target ] || cmp -s external/busybox.config output/last-busybox.config || mk busybox-dirclean
+[ ! -d output/target ] || diff -rq external/patches output/last-patches > /dev/null 2>&1 || mk ascii-invaders-dirclean
 mk
 cp external/linux.config output/last.config
+rm -rf output/last-patches && cp -r external/patches output/last-patches
 cp external/busybox.config output/last-busybox.config
 mkdir -p "$ROOT/target/web-cache"
 cp output/images/bzImage "$ROOT/target/web-cache/linux.bin"
