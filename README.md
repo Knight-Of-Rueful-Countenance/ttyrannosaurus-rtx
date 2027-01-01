@@ -60,7 +60,7 @@ nothing, as there is no text, only a picture of some. Smaller windows are faster
 #### Ghostty and kitty
 
 `./trtx --kitty` does the same with the kitty graphics protocol, for terminals without sixel. It shows every
-colour instead of 256 at a time. If the line at the top says `KITTY SHARED`, frames are handed over in memory, which is the
+colour instead of 256 at a time. Tested in Ghostty 1.4. If the line at the top says `KITTY SHARED`, frames are handed over in memory, which is the
 fast way. `KITTY DIRECT` means the terminal cannot reach that memory (over SSH, or from a sandbox such as Flatpak), so every
 frame is sent as text.
 
