@@ -422,7 +422,7 @@ impl Gpu {
             }
         }
         // Just behind the letters, each a hair in front of the one before.
-        let panels: Vec<Panel> = pictures.iter().enumerate().map(|(i, p)| Panel { at: p.at, part: p.part, depth: -0.22 + 0.1 * i as f32 / pictures.len() as f32 }).collect();
+        let panels: Vec<Panel> = pictures.iter().enumerate().map(|(i, p)| Panel { at: [p.at[0], p.at[1] + p.off, p.at[2], p.at[3] + p.off], part: p.part, depth: -0.22 + 0.1 * i as f32 / pictures.len() as f32 }).collect();
         let need = std::mem::size_of_val(&panels[..]) as u64;
         if need > self.panels.size() {
             self.panels = buffer(&self.device, need * 3 / 2, wgpu::BufferUsages::VERTEX);

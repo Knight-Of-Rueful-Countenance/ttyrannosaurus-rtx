@@ -12,7 +12,7 @@ use crate::audio::{Audio, Sfx};
 use crate::gpu::{Globals, Instance};
 use crate::mesh::{Library, CHIPS, COOKIE, CUBE, METEOR, REX};
 use crate::meta::{Habit, Kind, Meta, Sale, Stat, Ware, AD_REWARD, DISCOVERIES, DISCOVERY_REWARD, DONE, ITEMS, PULL_COST, QUESTS, RARITY, SHOP, TIERS, UPGRADES};
-use crate::pictures::{is_mark, Shown};
+use crate::pictures::{climbed, glide, is_mark, Shown};
 use crate::term::Term;
 use glam::{vec3, vec4, EulerRot, Mat4, Quat, Vec3};
 use std::collections::VecDeque;
@@ -842,8 +842,8 @@ impl Sim {
                 (n.fg, n.bg, n.ul) = (fg, bg, s.underline());
             }
         }
-        self.pictures = term.shown();
-        for p in &mut self.pictures {
+        let mut pictures = term.shown();
+        for p in &mut pictures {
             let (x, y) = (|c: f32| (c - cols as f32 / 2.0) * self.cw, |r: f32| rows as f32 / 2.0 - r);
             p.at = [x(p.at[0]), y(p.at[1]), x(p.at[2]), y(p.at[3])];
         }
@@ -897,7 +897,13 @@ impl Sim {
         let new_rows: Vec<String> = (0..rows).map(|r| row_text(&next, r)).collect();
 
         let mut before = old_rows;
-        let k = scrolled(&before, &new_rows);
+        // A picture knows exactly how far it went, and may not leave enough text to tell by.
+        let climb = climbed(&self.pictures, &pictures).filter(|k| !alt && !resized && k.unsigned_abs() < rows as u32);
+        let k = climb.unwrap_or_else(|| scrolled(&before, &new_rows));
+        if !self.calm && !resized {
+            glide(&self.pictures, &mut pictures, k);
+        }
+        self.pictures = pictures;
         if k != 0 {
             let n = k.unsigned_abs() as usize;
             if k > 0 {
@@ -1287,6 +1293,12 @@ impl Sim {
         }
 
         self.churn = (self.churn - dt * 1.5).max(0.0);
+
+        // The same spring as the letters have.
+        for p in &mut self.pictures {
+            p.vel -= (p.off * 190.0 + p.vel * 15.0) * dt;
+            p.off += p.vel * dt;
+        }
 
         let hole = self.hole_strength();
         let drifting = self.idle > IDLE_AFTER && !self.calm;

@@ -66,6 +66,28 @@ pub struct Shown {
     /// The same edges, as fractions of the picture.
     pub part: [f32; 4],
     pub z: i32,
+    /// Which placement this is, and the row its top belongs on, which can be above the screen.
+    slot: u32,
+    top: i32,
+    /// How far it still has to glide to get there, in rows, and how fast it is going.
+    pub off: f32,
+    pub vel: f32,
+}
+
+/// How many rows the pictures have moved up since `old`, if there are any to tell by.
+pub fn climbed(old: &[Shown], new: &[Shown]) -> Option<i32> {
+    new.iter().find_map(|n| old.iter().find(|o| o.slot == n.slot).map(|o| o.top - n.top))
+}
+
+/// Let pictures carry on from where they were seen last. New ones come along with the text, which
+/// went up by `k`.
+pub fn glide(old: &[Shown], new: &mut [Shown], k: i32) {
+    for n in new {
+        let was = old.iter().find(|o| o.slot == n.slot);
+        let k = was.map_or(k, |o| o.top - n.top);
+        (n.off, n.vel) = was.map_or((0.0, 0.0), |o| (o.off, o.vel));
+        n.off -= k.clamp(-4, 4) as f32;
+    }
 }
 
 /// Output, with the graphics commands taken out.
@@ -507,6 +529,10 @@ impl Pictures {
                     at: [e[0] + col as f32, e[1] + row as f32, e[2] + col as f32, e[3] + row as f32],
                     part: [part(e[0], 0), part(e[1], 1), part(e[2], 0), part(e[3], 1)],
                     z: p.z,
+                    slot,
+                    top: row,
+                    off: 0.0,
+                    vel: 0.0,
                 })
             })
             .filter(|s| s.at[2] > s.at[0] && s.at[3] > s.at[1])
@@ -593,6 +619,38 @@ mod tests {
         r.text("\x1b[H\x1b[2J");
         assert!(r.shown().is_empty());
         assert!(!plain(&r.term.screen().contents()).contains(is_mark));
+    }
+
+    #[test]
+    fn a_picture_glides_when_it_scrolls() {
+        let mut r = Rig::new();
+        r.text("\x1b[8;1H");
+        r.run(&format!("a=T,C=1,{}", black(20, 60)));
+        let see = |r: &Rig| r.pics.shown(r.term.screen());
+        let old = see(&r);
+        assert_eq!(climbed(&[], &old), None);
+        r.text("\x1b[10;1H\n\n");
+        let mut new = see(&r);
+        assert_eq!(climbed(&old, &new), Some(2));
+        glide(&old, &mut new, 0);
+        assert_eq!(new[0].off, -2.0, "starts where it was");
+        // Once more before it has arrived.
+        (new[0].off, new[0].vel) = (-1.0, 9.0);
+        let old = new;
+        r.text("\n");
+        let mut new = see(&r);
+        glide(&old, &mut new, 0);
+        assert_eq!((new[0].off, new[0].vel), (-2.0, 9.0));
+        // Looking back goes the other way, also when the top is off the screen.
+        r.text("\n\n\n\n\n");
+        let old = see(&r);
+        assert!(old[0].part[1] > 0.0);
+        r.term.screen_mut().set_scrollback(3);
+        assert_eq!(climbed(&old, &see(&r)), Some(-3));
+        // A new one arrives together with the text.
+        let mut new = see(&r);
+        glide(&[], &mut new, 1);
+        assert_eq!(new[0].off, -1.0);
     }
 
     #[test]
