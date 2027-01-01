@@ -84,9 +84,6 @@ impl Audio {
         // Starting too early means silence for good. A finger only counts once it lets go.
         if self.stream.is_none() && crate::web::may_sing() {
             self.stream = Self::open(self.shared.clone());
-            if self.stream.is_some() {
-                crate::web::start_music();
-            }
         }
     }
 

@@ -82,6 +82,12 @@ function copyTheOldWay(text) {
   canvas.focus();
 }
 
+/** Composing takes seconds, so start before anybody is allowed to hear it. */
+function startMusic() {
+  const band = new Worker("music-worker.js", { type: "module" });
+  band.onmessage = e => { music_ready(e.data); band.terminate(); };
+}
+
 globalThis.trtx = {
   phone: () => phone,
   maySing: () => navigator.userActivation?.isActive ?? true,
@@ -104,14 +110,11 @@ globalThis.trtx = {
   storeSave(text) {
     try { localStorage.setItem(SAVE, text); } catch { /* private window: the dinosaur forgets */ }
   },
-  startMusic() {
-    const band = new Worker("music-worker.js", { type: "module" });
-    band.onmessage = e => { music_ready(e.data); band.terminate(); };
-  },
   ready() {
     note.hidden = true;
     canvas.focus();
     startShell();
+    startMusic();
   },
   fail(why) {
     console.error(why);
@@ -130,6 +133,17 @@ addEventListener("paste", e => {
   const t = e.clipboardData?.getData("text");
   if (t) pasted(t);
   e.preventDefault();
+});
+// The fullscreen button on itch.io belongs to the page around us, and keeps the keyboard. Take it back, both ways.
+// That page does not tell us about it either, but we do get as big as the screen.
+// The width matters: F11 with the cursor in a comment box is none of our business.
+const fills = () => innerWidth >= screen.width - 1 && (innerHeight >= screen.height - 1 || matchMedia("(display-mode: fullscreen)").matches);
+let full = fills();
+addEventListener("resize", () => {
+  if (full === fills()) return;
+  full = !full;
+  window.focus();
+  canvas.focus();
 });
 // Last chance to save files.
 addEventListener("visibilitychange", () => document.hidden && shell?.postMessage({ keep: true }));

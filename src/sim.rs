@@ -168,6 +168,8 @@ pub struct Sim {
     alt: bool,
     /// How much a full-screen program has been redrawing lately. See `PLAYING`.
     churn: f32,
+    /// How far back in the history we were looking.
+    back: usize,
     lesson_keys: u32,
     lesson_t: f32,
     /// Did the current command fail, and how many have in a row.
@@ -280,6 +282,7 @@ impl Sim {
             muted: false,
             alt: false,
             churn: 0.0,
+            back: 0,
             lesson_keys: 0,
             lesson_t: 0.0,
             erred: false,
@@ -879,30 +882,28 @@ impl Sim {
         let old_rows: Vec<String> = (0..rows).map(|r| row_text(&self.cells, r)).collect();
         let new_rows: Vec<String> = (0..rows).map(|r| row_text(&next, r)).collect();
 
-        // Did the screen scroll up by k lines?
-        let score = |k: usize| (0..rows - k).filter(|r| !new_rows[*r].is_empty() && new_rows[*r] == old_rows[r + k]).count();
-        let stay = score(0);
-        let mut best = (0, stay);
-        for k in 1..rows {
-            let s = score(k);
-            if s > best.1 {
-                best = (k, s);
-            }
-        }
         let mut before = old_rows;
-        if best.0 > 0 && best.1 >= 2 {
-            let k = best.0;
-            self.cells.drain(..k * cols);
-            self.cells.resize(rows * cols, EMPTY);
-            before.drain(..k);
-            before.resize(rows, String::new());
+        let k = scrolled(&before, &new_rows);
+        if k != 0 {
+            let n = k.unsigned_abs() as usize;
+            if k > 0 {
+                self.cells.drain(..n * cols);
+                self.cells.resize(rows * cols, EMPTY);
+                before.drain(..n);
+                before.resize(rows, String::new());
+            } else {
+                self.cells.truncate((rows - n) * cols);
+                self.cells.splice(..0, vec![EMPTY; n * cols]);
+                before.truncate(rows - n);
+                before.splice(..0, vec![String::new(); n]);
+            }
             if !self.calm {
                 for r in 0..rows {
                     for c in 0..cols {
                         let cell = &mut self.cells[r * cols + c];
-                        cell.off.y -= k.min(4) as f32;
+                        cell.off.y -= k.clamp(-4, 4) as f32;
                         // Dominoes: a wave travels along each line.
-                        cell.rvel.x -= 7.0 + 3.0 * (c as f32 * 0.35 + r as f32 * 0.7).sin();
+                        cell.rvel.x -= k.signum() as f32 * (7.0 + 3.0 * (c as f32 * 0.35 + r as f32 * 0.7).sin());
                     }
                 }
             }
@@ -991,8 +992,11 @@ impl Sim {
             audio.play(Sfx::Pop, 0.5);
         }
 
-        // Set fire to bad news.
-        if !self.calm && !resized && !screen.alternate_screen() {
+        // Set fire to bad news. Looking back at old errors does not make them news.
+        let back = screen.scrollback();
+        let browsing = back > 0 || back != self.back;
+        self.back = back;
+        if !self.calm && !resized && !browsing && !screen.alternate_screen() {
             let (mut failed, mut unknown) = (false, false);
             for r in 0..rows {
                 if r == self.cursor.0 || new_rows[r].is_empty() || new_rows[r] == before[r] {
@@ -1877,9 +1881,33 @@ fn put(out: &mut Vec<Vec<Instance>>, mesh: u32, i: Instance) {
     out[mesh as usize].push(i);
 }
 
+/// How many lines the text has moved up since `old`. Negative when somebody is looking back through the history.
+fn scrolled(old: &[String], new: &[String]) -> i32 {
+    let rows = new.len();
+    let score = |a: &[String], b: &[String]| a.iter().zip(b).filter(|(a, b)| !a.is_empty() && a == b).count();
+    let mut best = (0, score(old, new));
+    for k in 1..rows {
+        for (k, s) in [(k as i32, score(&old[k..], new)), (-(k as i32), score(old, &new[k..]))] {
+            if s > best.1 {
+                best = (k, s);
+            }
+        }
+    }
+    if best.1 >= 2 { best.0 } else { 0 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrolling_is_noticed_in_both_directions() {
+        let all: Vec<String> = (0..20).map(|i| if i % 4 == 3 { String::new() } else { format!("line {i}") }).collect();
+        assert_eq!(scrolled(&all[5..13], &all[8..16]), 3);
+        assert_eq!(scrolled(&all[8..16], &all[5..13]), -3);
+        assert_eq!(scrolled(&all[5..13], &all[5..13]), 0);
+        assert_eq!(scrolled(&all[0..8], &all[12..20]), 0, "nothing in common");
+    }
 
     #[test]
     fn unknown_commands_are_noticed() {

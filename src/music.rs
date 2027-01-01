@@ -315,22 +315,27 @@ fn epic() -> Canvas {
     c
 }
 
-/// Renders the three stems, normalised together so the full mix peaks just below full scale.
-pub fn render() -> [Stem; 3] {
-    let parts = [bed as fn() -> Canvas, drive, epic];
-    #[cfg(not(target_arch = "wasm32"))]
-    let stems = parts.map(std::thread::spawn).map(|j| j.join().expect("the orchestra walked out"));
-    #[cfg(target_arch = "wasm32")]
-    let stems = parts.map(|play| play());
-    let n = stems[0].l.len();
-    let peak = (0..n).fold(0.01f32, |p, i| {
-        let (l, r) = stems.iter().fold((0.0, 0.0), |a, s| (a.0 + s.l[i], a.1 + s.r[i]));
-        p.max(l.abs()).max(r.abs())
-    });
-    let k = 0.92 * 32767.0 / peak;
-    stems.map(|s| s.l.iter().zip(&s.r).flat_map(|(l, r)| [(l * k) as i16, (r * k) as i16]).collect())
+/// One of the three stems, in interleaved stereo, as loud as it comes.
+pub fn compose(part: usize) -> Vec<f32> {
+    let c = [bed, drive, epic][part]();
+    c.l.iter().zip(&c.r).flat_map(|(l, r)| [*l, *r]).collect()
 }
 
+/// Normalises the stems together so the full mix peaks just below full scale.
+pub fn level(stems: [&[f32]; 3]) -> [Stem; 3] {
+    let peak = (0..stems[0].len()).fold(0.01f32, |p, i| p.max(stems.iter().fold(0.0, |a, s| a + s[i]).abs()));
+    let k = 0.92 * 32767.0 / peak;
+    stems.map(|s| s.iter().map(|v| (v * k) as i16).collect())
+}
+
+/// All three stems. Browsers do this in web/music-worker.js instead, which has other ways to hire musicians.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn render() -> [Stem; 3] {
+    let stems = [0, 1, 2].map(|i| std::thread::spawn(move || compose(i))).map(|j| j.join().expect("the orchestra walked out"));
+    level([&stems[0], &stems[1], &stems[2]])
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn export(path: &str) -> Result<(), String> {
     let [a, b, c] = render();
     let data: Vec<u8> = (0..a.len()).flat_map(|i| a[i].saturating_add(b[i]).saturating_add(c[i]).to_le_bytes()).collect();

@@ -18,8 +18,6 @@ extern "C" {
     pub fn load_save() -> Option<String>;
     #[wasm_bindgen(js_namespace = trtx, js_name = storeSave)]
     pub fn store_save(text: &str);
-    #[wasm_bindgen(js_namespace = trtx, js_name = startMusic)]
-    pub fn start_music();
     /// Whether there are only fingers, and no keyboard until somebody asks for one.
     #[wasm_bindgen(js_namespace = trtx)]
     pub fn phone() -> bool;
@@ -69,10 +67,17 @@ pub fn take_toasts() -> Vec<String> {
     TOASTS.take()
 }
 
-/// All three stems, end to end. Takes seconds, so the page calls it from a worker.
+/// One of the three stems. Takes seconds, so each gets a worker of its own.
 #[wasm_bindgen]
-pub fn render_music() -> Vec<i16> {
-    crate::music::render().concat()
+pub fn compose(part: usize) -> Vec<f32> {
+    crate::music::compose(part)
+}
+
+/// From three stems, end to end, to the finished score, end to end.
+#[wasm_bindgen]
+pub fn level(all: Vec<f32>) -> Vec<i16> {
+    let n = all.len() / 3;
+    crate::music::level([0, 1, 2].map(|i| &all[i * n..(i + 1) * n])).concat()
 }
 
 /// What the worker made, back on the page.
