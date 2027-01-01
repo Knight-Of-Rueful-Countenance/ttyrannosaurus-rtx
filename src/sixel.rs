@@ -2,6 +2,7 @@
 //!
 //! `trtx --sixel` renders without a window and prints every frame to the host terminal as a sixel
 //! image. Needs Windows Terminal 1.22 or newer, or on Linux any terminal that shows sixels.
+//! `trtx --kitty` does the same with the pictures of kitty.rs.
 //! Set TRTX_SIXEL_LOG=<file> to get per-frame timings as CSV, and TRTX_SIXEL_WHOLE=1 to resend the
 //! whole picture every frame, for terminals that show nothing but the latest changes.
 
@@ -237,6 +238,11 @@ fn split(buf: &mut Vec<u8>) -> Vec<Input> {
                 None => break,
             },
             [0x1b, b'O', _, ..] => 3,
+            // Kitty's answers start with i=. Anybody typing Alt+_ and then G most likely goes on differently.
+            [0x1b, b'_', b'G', tail @ ..] if tail.is_empty() || tail[0] == b'i' => match tail.windows(2).position(|w| w == b"\x1b\\") {
+                Some(p) => p + 5,
+                None => break,
+            },
             [0x1b, b, ..] if *b != 0x1b => 1 + utf8_len(*b),
             [b, ..] => utf8_len(*b),
             [] => break,
@@ -246,7 +252,7 @@ fn split(buf: &mut Vec<u8>) -> Vec<Input> {
             break;
         }
         let one = rest[..n].to_vec();
-        let reply = one.starts_with(b"\x1b[") && matches!(one[n - 1], b'n' | b'c' | b't');
+        let reply = one.starts_with(b"\x1b_G") || one.starts_with(b"\x1b[") && matches!(one[n - 1], b'n' | b'c' | b't');
         out.push(if reply { Input::Reply(one) } else { Input::Key(one) });
         i += n;
     }
@@ -505,12 +511,19 @@ mod tty {
 mod host {
     use super::{mouse, position, tty::Host, Encoder, Input, Left, ENTER};
     use crate::gpu::{Gpu, Offscreen, QUALITY};
+    use crate::kitty;
     use crate::sim::Action;
     use crate::{default_quality, fps_joke, grid, Core, Opts, Ui};
     use std::fs::File;
     use std::io::Write;
     use std::sync::mpsc::Receiver;
     use std::time::{Duration, Instant};
+
+    /// How the frames get to the terminal.
+    enum Picture {
+        Sixel(Encoder),
+        Kitty(kitty::Encoder),
+    }
 
     /// Wait for a reply ending in `end`, keeping anything typed meanwhile for later.
     fn reply(rx: &Receiver<Input>, end: u8, keys: &mut Vec<Vec<u8>>, patience: Duration) -> Option<Vec<u8>> {
@@ -610,13 +623,16 @@ mod host {
         let mut host = Host::open()?;
         let rx = host.listen()?;
         let mut keys = vec![];
-        host.write(b"\x1b[16t\x1b[c")?;
-        // The size report, if there is one, comes before the attributes.
-        let (mut cell, mut sixel) = ((10, 20), false);
+        let probe = o.kitty.then(kitty::Probe::new);
+        let question = probe.as_ref().map_or(String::new(), |p| p.question());
+        host.write(format!("{question}\x1b[16t\x1b[c").as_bytes())?;
+        // The other answers, if there are any, come before the attributes.
+        let (mut cell, mut sixel, mut support) = ((10, 20), false, kitty::Support::default());
         let until = Instant::now() + Duration::from_secs(2);
         while let Ok(i) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
             match i {
                 Input::Key(k) => keys.push(k),
+                Input::Reply(r) if r.starts_with(b"\x1b_G") => support.hear(&r),
                 Input::Reply(r) if r.ends_with(b"t") => {
                     if let [6, h, w] = numbers(&r)[..] {
                         cell = (w.max(1), h.max(1));
@@ -628,9 +644,14 @@ mod host {
                 }
             }
         }
-        if !sixel {
+        drop(probe);
+        if o.kitty && !support.direct && !support.shared {
+            return Err("this terminal cannot show kitty images. Ghostty and kitty can. Others may prefer --sixel.".into());
+        }
+        if !o.kitty && !sixel {
             let who = if cfg!(windows) { "Windows Terminal 1.22 or newer" } else { "Konsole, foot and WezTerm" };
-            return Err(format!("this terminal cannot show sixel images. {who} can."));
+            let who = format!("{who} can. Ghostty and kitty need --kitty instead");
+            return Err(format!("this terminal cannot show sixel images. {who}."));
         }
 
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
@@ -649,7 +670,7 @@ mod host {
         }
 
         host.write(ENTER)?;
-        let spare = if cfg!(unix) { hold_still(&mut host, &rx, &mut keys)? } else { 0 };
+        let spare = if cfg!(unix) && !o.kitty { hold_still(&mut host, &rx, &mut keys)? } else { 0 };
         // What the picture covers, in characters.
         let area = |host: &Host| {
             let (cols, rows) = host.size();
@@ -665,7 +686,10 @@ mod host {
         core.sim.in_tab = true;
         core.sim.popup("TTYRANNOSAURUS RTX", [0.2, 1.0, 0.35]);
         let mut screen = Offscreen::new(&gpu, w, h);
-        let mut enc = Encoder::new(w as usize, h as usize, whole);
+        let mut pic = match o.kitty {
+            true => Picture::Kitty(kitty::Encoder::new(support)),
+            false => Picture::Sixel(Encoder::new(w as usize, h as usize, whole)),
+        };
 
         let start = Instant::now();
         let (mut last, mut fps, mut sent) = (Instant::now(), 30.0f32, 0);
@@ -687,10 +711,16 @@ mod host {
                 core.resize(r, c);
                 core.sim.earthquake(0.5);
                 screen = Offscreen::new(&gpu, w, h);
-                enc = Encoder::new(w as usize, h as usize, whole);
+                if let Picture::Sixel(enc) = &mut pic {
+                    *enc = Encoder::new(w as usize, h as usize, whole);
+                }
                 host.write(b"\x1b[2J")?;
             }
-            core.sim.hud = format!("{} {fps:.0} FPS SIXEL {} KB {}", QUALITY[core.quality].name, sent / 1024, fps_joke(fps));
+            let route = match &pic {
+                Picture::Sixel(_) => "SIXEL",
+                Picture::Kitty(k) => k.route(),
+            };
+            core.sim.hud = format!("{} {fps:.0} FPS {route} {} KB {}", QUALITY[core.quality].name, sent / 1024, fps_joke(fps));
             core.sim.add_meta_hud();
             core.tick(dt);
 
@@ -700,7 +730,10 @@ mod host {
             gpu.render(&screen.view, w, h, core.quality, &core.lib, &inst, g);
             let px = screen.read(&gpu);
             let t1 = Instant::now();
-            let frame = enc.encode(&px);
+            let frame = match &mut pic {
+                Picture::Sixel(enc) => enc.encode(&px),
+                Picture::Kitty(k) => k.encode(px, [w, h, size.0, size.1]),
+            };
             let t2 = Instant::now();
             if let Some(f) = frame {
                 sent = f.len();
@@ -709,12 +742,18 @@ mod host {
                 host.write(&[b"\x1b[?2026h\x1b[H", &f[..], b"\x1b[?2026l\x1b[5n"].concat())?;
                 let t3 = Instant::now();
                 reply(&rx, b'n', &mut keys, Duration::from_secs(2));
+                if let Picture::Kitty(k) = &mut pic {
+                    k.done();
+                }
                 if let Some(l) = &mut log {
                     let ms = |a: Instant, b: Instant| (b - a).as_secs_f32() * 1000.0;
                     let _ = writeln!(l, "{:.0},{:.1},{:.1},{:.1},{:.1},{sent}", ms(start, t0), ms(t0, t1), ms(t1, t2), ms(t2, t3), ms(t3, Instant::now()));
                 }
             }
             std::thread::sleep(Duration::from_millis(16).saturating_sub(last.elapsed()));
+        }
+        if let Picture::Kitty(k) = &pic {
+            host.write(k.clear())?;
         }
         Ok(())
     }
@@ -828,6 +867,11 @@ mod tests {
         assert_eq!(split(&mut b), [key(b"a")]);
         b.push(0xa9);
         assert_eq!(split(&mut b), [key("é".as_bytes())]);
+        // Kitty's answers are not typing, but Alt+_ is.
+        let mut b = b"\x1b_Gi=31;OK\x1b\\a\x1b_\x1b_Gi=3".to_vec();
+        assert_eq!(split(&mut b), [Input::Reply(b"\x1b_Gi=31;OK\x1b\\".to_vec()), key(b"a"), key(b"\x1b_")]);
+        assert_eq!(b, b"\x1b_Gi=3");
+        assert_eq!(split(&mut b"\x1b_Go".to_vec()), [key(b"\x1b_"), key(b"G"), key(b"o")]);
         assert_eq!(position(b"\x1b[12;5R"), Some((12, 5)));
         assert_eq!(position(b"\x1b[A"), None);
     }

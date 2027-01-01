@@ -57,6 +57,13 @@ nothing, as there is no text, only a picture of some. Smaller windows are faster
 **F12** opens the menu here, because many terminals keep F1 for their own help. The rest is as above, without
 `--install-tab`. If you see only the edges of things, set `TRTX_SIXEL_WHOLE=1`, which Konsole gets automatically.
 
+#### Ghostty and kitty
+
+`./trtx --kitty` does the same with the kitty graphics protocol, for terminals without sixel. It shows every
+colour instead of 256 at a time. If the line at the top says `KITTY SHARED`, frames are handed over in memory, which is the
+fast way. `KITTY DIRECT` means the terminal cannot reach that memory (over SSH, or from a sandbox such as Flatpak), so every
+frame is sent as text.
+
 The orchestra does not care which tab you are looking at. It keeps playing from the background, and every
 extra tab brings its own orchestra, none of them in time with the others. This is a feature. `--mute` starts
 a tab silent.

@@ -7,6 +7,8 @@ mod console;
 mod gpu;
 #[cfg(not(target_arch = "wasm32"))]
 mod headless;
+#[cfg(not(target_arch = "wasm32"))]
+mod kitty;
 mod league;
 mod mesh;
 mod meta;
@@ -58,6 +60,7 @@ usage: trtx [options] [-- shell args...]
   --sixel            run inside this terminal instead of a window, if it can show sixel images
                      F1 (F12 on Linux) opens the menu, then a letter picks from it, F2 closes
                      whatever is in the way
+  --kitty            the same with kitty graphics, for Ghostty and kitty: every colour, and faster
   --install-tab      add TTYrannosaurus RTX to Windows Terminal's new tab menu
   --uninstall-tab    remove it again
   --size <WxH>       frame size for --script (default 1280x720)
@@ -75,6 +78,7 @@ pub struct Opts {
     cell: f32,
     script: Option<String>,
     sixel: bool,
+    kitty: bool,
     size: (u32, u32),
     shell: Vec<String>,
 }
@@ -92,6 +96,7 @@ fn parse_args() -> Result<Opts, String> {
         cell: 26.0,
         script: None,
         sixel: false,
+        kitty: false,
         size: (1280, 720),
         shell: vec![],
     };
@@ -123,6 +128,7 @@ fn parse_args() -> Result<Opts, String> {
             "--save" => o.save = Some(val()?),
             "--script" => o.script = Some(val()?),
             "--sixel" => o.sixel = true,
+            "--kitty" => o.kitty = true,
             "--install-tab" => {
                 println!("added to Windows Terminal: {}\nIf it is not in the new tab menu, restart Windows Terminal.", tab::install()?);
                 std::process::exit(0);
@@ -821,7 +827,7 @@ fn shortcut(code: KeyCode) -> Option<Action> {
 }
 
 fn blank() -> Opts {
-    Opts { quality: None, material: None, save: None, calm: false, mute: false, music: true, font: None, cell: 26.0, script: None, sixel: false, size: (1, 1), shell: vec![] }
+    Opts { quality: None, material: None, save: None, calm: false, mute: false, music: true, font: None, cell: 26.0, script: None, sixel: false, kitty: false, size: (1, 1), shell: vec![] }
 }
 
 /// Translate a key press into what terminals have agreed to pretend keys look like.
@@ -986,7 +992,7 @@ fn run() -> Result<(), String> {
     if opts.script.is_some() {
         return headless::run(opts);
     }
-    if opts.sixel {
+    if opts.sixel || opts.kitty {
         return sixel::run(opts);
     }
     let silent = console::leave();

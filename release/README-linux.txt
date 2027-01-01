@@ -16,7 +16,8 @@ HELP      Ctrl+Shift+Space opens a menu of everything.
           ./trtx --help lists every option.
 
 IN A TAB  ./trtx --sixel runs it inside your terminal, if that can show sixel
-          images, as Konsole and foot can. Experimental. F12 opens the menu.
+          images, as Konsole and foot can. In Ghostty and kitty, use ./trtx --kitty.
+          Both are experimental. F12 opens the menu.
 
 SAVES     ~/.local/share/TTYrannosaurusRTX/save.txt holds counters and
           unlocks, never your commands. To uninstall, delete that folder
