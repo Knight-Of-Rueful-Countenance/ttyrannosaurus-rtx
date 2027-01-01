@@ -11,7 +11,7 @@ const PIECE: usize = 1024;
 const PROBE_DIRECT: u32 = 31;
 const PROBE_SHARED: u32 = 32;
 
-fn base64(data: &[u8], out: &mut Vec<u8>) {
+pub fn base64(data: &[u8], out: &mut Vec<u8>) {
     const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     for c in data.chunks(3) {
         let n = (c[0] as usize) << 16 | (*c.get(1).unwrap_or(&0) as usize) << 8 | *c.get(2).unwrap_or(&0) as usize;

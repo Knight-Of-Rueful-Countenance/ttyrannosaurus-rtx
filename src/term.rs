@@ -1,4 +1,5 @@
 //! The boring part that makes it an actual terminal.
+use crate::pictures::{Piece, Pictures, Shown, Splitter};
 use crate::pty::Pty;
 use web_time::{Duration, Instant};
 
@@ -56,6 +57,10 @@ pub struct Term {
     pub parser: vt100::Parser<Bells>,
     pty: Pty,
     repeats: Repeats,
+    splitter: Splitter,
+    pictures: Pictures,
+    /// Width and height of a character in pixels.
+    cell: (u32, u32),
     /// Tail of the previous chunk, so split queries are still recognised.
     tail: Vec<u8>,
     pub rows: u16,
@@ -68,11 +73,14 @@ pub struct Term {
 }
 
 impl Term {
-    pub fn spawn(shell: &[String], rows: u16, cols: u16) -> Result<Self, String> {
+    pub fn spawn(shell: &[String], rows: u16, cols: u16, cell: (u32, u32)) -> Result<Self, String> {
         Ok(Term {
-            pty: Pty::spawn(shell, rows, cols)?,
+            pty: Pty::spawn(shell, rows, cols, cell)?,
             parser: vt100::Parser::new_with_callbacks(rows, cols, 5000, Bells::default()),
             repeats: Repeats::default(),
+            splitter: Splitter::default(),
+            pictures: Pictures::default(),
+            cell,
             tail: vec![],
             rows,
             cols,
@@ -86,6 +94,35 @@ impl Term {
         self.pty.write(b);
     }
 
+    /// Put text on the screen, and answer any questions in it.
+    fn print(&mut self, text: &[u8]) {
+        let old = self.tail.len();
+        self.tail.extend_from_slice(text);
+        let full = self.repeats.expand(text);
+        self.parser.process(&full);
+        // ConPTY refuses to start until somebody answers its cursor position query.
+        let asked = |q: &[u8], t: &[u8]| t.windows(q.len()).enumerate().any(|(i, w)| w == q && i + q.len() > old);
+        if asked(b"\x1b[6n", &self.tail) {
+            let (r, c) = self.parser.screen().cursor_position();
+            let reply = format!("\x1b[{};{}R", r + 1, c + 1);
+            self.write(reply.as_bytes());
+        }
+        // Sizes in pixels, of everything and of a character, for programs with pictures.
+        let (w, h) = self.cell;
+        if asked(b"\x1b[14t", &self.tail) {
+            let reply = format!("\x1b[4;{};{}t", h * self.rows as u32, w * self.cols as u32);
+            self.write(reply.as_bytes());
+        }
+        if asked(b"\x1b[16t", &self.tail) {
+            self.write(format!("\x1b[6;{h};{w}t").as_bytes());
+        }
+        if asked(b"\x1b[c", &self.tail) || asked(b"\x1b[0c", &self.tail) {
+            self.write(b"\x1b[?62;22c");
+        }
+        let keep = self.tail.len().saturating_sub(4);
+        self.tail.drain(..keep);
+    }
+
     /// Drain pending output. Returns true if anything arrived.
     pub fn pump(&mut self) -> bool {
         let mut any = false;
@@ -94,22 +131,17 @@ impl Term {
             let Some(chunk) = self.pending.take().or_else(|| self.pty.read()) else { break };
             any = true;
             self.last_output = Instant::now();
-            let old = self.tail.len();
-            self.tail.extend_from_slice(&chunk);
-            let full = self.repeats.expand(&chunk);
-            self.parser.process(&full);
-            // ConPTY refuses to start until somebody answers its cursor position query.
-            let asked = |q: &[u8], t: &[u8]| t.windows(q.len()).enumerate().any(|(i, w)| w == q && i + q.len() > old);
-            if asked(b"\x1b[6n", &self.tail) {
-                let (r, c) = self.parser.screen().cursor_position();
-                let reply = format!("\x1b[{};{}R", r + 1, c + 1);
-                self.write(reply.as_bytes());
+            // In order, as programs find out what we can do by what gets answered first.
+            for piece in self.splitter.split(&chunk) {
+                match piece {
+                    Piece::Text(t) => self.print(&t),
+                    Piece::Command(c) => {
+                        if let Some(reply) = self.pictures.command(&c, &mut self.parser, self.cell) {
+                            self.write(&reply);
+                        }
+                    }
+                }
             }
-            if asked(b"\x1b[c", &self.tail) || asked(b"\x1b[0c", &self.tail) {
-                self.write(b"\x1b[?62;22c");
-            }
-            let keep = self.tail.len().saturating_sub(4);
-            self.tail.drain(..keep);
         }
         // Once both the window drag and the output have gone quiet, trust the console.
         let quiet = Duration::from_millis(120);
@@ -145,7 +177,19 @@ impl Term {
             self.resized = Some(Instant::now());
             (self.rows, self.cols) = (rows, cols);
             self.parser.screen_mut().set_size(rows, cols);
-            self.pty.resize(rows, cols);
+            self.pty.resize(rows, cols, self.cell);
+        }
+    }
+
+    /// The pictures on the screen, or in the part that is scrolled to.
+    pub fn shown(&self) -> Vec<Shown> {
+        self.pictures.shown(self.parser.screen())
+    }
+
+    pub fn set_cell(&mut self, cell: (u32, u32)) {
+        if cell != self.cell {
+            self.cell = cell;
+            self.pty.resize(self.rows, self.cols, cell);
         }
     }
 

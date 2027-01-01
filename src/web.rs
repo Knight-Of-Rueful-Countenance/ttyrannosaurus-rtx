@@ -103,7 +103,7 @@ pub fn canvas() -> Option<web_sys::HtmlCanvasElement> {
 pub struct Pty;
 
 impl Pty {
-    pub fn spawn(_: &[String], rows: u16, cols: u16) -> Result<Self, String> {
+    pub fn spawn(_: &[String], rows: u16, cols: u16, _: (u32, u32)) -> Result<Self, String> {
         shell_resize(rows, cols);
         Ok(Pty)
     }
@@ -113,7 +113,7 @@ impl Pty {
     pub fn read(&mut self) -> Option<Vec<u8>> {
         OUTPUT.with_borrow_mut(|q| q.pop_front())
     }
-    pub fn resize(&mut self, rows: u16, cols: u16) {
+    pub fn resize(&mut self, rows: u16, cols: u16, _: (u32, u32)) {
         shell_resize(rows, cols);
     }
     pub fn snapshot(&self) -> Option<Vec<u8>> {

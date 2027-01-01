@@ -710,7 +710,7 @@ mod host {
                 (size, cell) = now;
                 (w, h) = (size.0 * cell.0, size.1 * cell.1);
                 let (r, c) = grid(w, h, o.cell, core.lib.cell_w);
-                core.resize(r, c);
+                core.resize(r, c, o.cell);
                 core.sim.earthquake(0.5);
                 screen = Offscreen::new(&gpu, w, h);
                 if let Picture::Sixel(enc) = &mut pic {
@@ -732,7 +732,7 @@ mod host {
             let t0 = Instant::now();
             let inst = core.sim.instances(&mut core.lib);
             let g = core.sim.globals(w, h);
-            gpu.render(&screen.view, w, h, core.quality, &core.lib, &inst, g);
+            gpu.render(&screen.view, w, h, core.quality, &core.lib, &inst, &core.sim.pictures, g);
             let px = screen.read(&gpu);
             let t1 = Instant::now();
             let frame = match &mut pic {

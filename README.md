@@ -69,6 +69,12 @@ The orchestra does not care which tab you are looking at. It keeps playing from 
 extra tab brings its own orchestra, none of them in time with the others. This is a feature. `--mute` starts
 a tab silent.
 
+## Pictures
+
+Programs that use the kitty graphics protocol can show still images, so `kitten icat dinosaur.png` hangs a picture among
+the letters. It scrolls along, and `clear` takes it down. Not on Windows yet, as its console throws pictures away before we see
+them. No animations yet either.
+
 ## Things that happen
 
 - Typed letters fall from orbit. Backspaced letters explode. Fast typing builds a combo.

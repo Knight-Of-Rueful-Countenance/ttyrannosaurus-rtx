@@ -17,13 +17,15 @@ mod native {
         rx: Receiver<Vec<u8>>,
     }
 
-    fn size(rows: u16, cols: u16) -> PtySize {
-        PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }
+    /// `cell` is the width and height of a character in pixels.
+    fn size(rows: u16, cols: u16, cell: (u32, u32)) -> PtySize {
+        let px = |n: u16, each: u32| (n as u32 * each).min(u16::MAX as u32) as u16;
+        PtySize { rows, cols, pixel_width: px(cols, cell.0), pixel_height: px(rows, cell.1) }
     }
 
     impl Pty {
-        pub fn spawn(shell: &[String], rows: u16, cols: u16) -> Result<Self, String> {
-            let pair = native_pty_system().openpty(size(rows, cols)).map_err(|e| e.to_string())?;
+        pub fn spawn(shell: &[String], rows: u16, cols: u16, cell: (u32, u32)) -> Result<Self, String> {
+            let pair = native_pty_system().openpty(size(rows, cols, cell)).map_err(|e| e.to_string())?;
             let mut cmd = if shell.is_empty() {
                 if cfg!(windows) {
                     let mut c = CommandBuilder::new("powershell.exe");
@@ -67,8 +69,8 @@ mod native {
             self.rx.try_recv().ok()
         }
 
-        pub fn resize(&mut self, rows: u16, cols: u16) {
-            let _ = self.master.resize(size(rows, cols));
+        pub fn resize(&mut self, rows: u16, cols: u16, cell: (u32, u32)) {
+            let _ = self.master.resize(size(rows, cols, cell));
         }
 
         /// The console's own idea of what is on the screen, where it has one.

@@ -95,7 +95,7 @@ pub fn run(o: Opts) -> Result<(), String> {
         core.sim.add_meta_hud();
         let inst = core.sim.instances(&mut core.lib);
         let g = core.sim.globals(w, h);
-        gpu.render(view, w, h, q, &core.lib, &inst, g);
+        gpu.render(view, w, h, q, &core.lib, &inst, &core.sim.pictures, g);
     }
 
     let mut film: Option<Film> = None;
@@ -206,7 +206,7 @@ pub fn run(o: Opts) -> Result<(), String> {
             "scroll" => core.set_scroll(arg.parse().map_err(|_| bad())?),
             "resize" => {
                 let (c, r) = arg.split_once('x').ok_or_else(bad)?;
-                core.resize(r.parse().map_err(|_| bad())?, c.parse().map_err(|_| bad())?);
+                core.resize(r.parse().map_err(|_| bad())?, c.parse().map_err(|_| bad())?, o.cell);
             }
             "shot" => {
                 draw(&mut core, &mut gpu, &screen.view, w, h);
@@ -217,7 +217,7 @@ pub fn run(o: Opts) -> Result<(), String> {
                 let (what, file) = arg.split_once(' ').ok_or_else(bad)?;
                 let inst = core.sim.poster(what, &mut core.lib).ok_or_else(bad)?;
                 let g = core.sim.globals(w, h);
-                gpu.render(&screen.view, w, h, core.quality, &core.lib, &inst, g);
+                gpu.render(&screen.view, w, h, core.quality, &core.lib, &inst, &[], g);
                 let mut px = screen.read(&gpu);
                 if what == "background" {
                     // The page has to stay readable on top of it.

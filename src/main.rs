@@ -15,6 +15,7 @@ mod league;
 mod mesh;
 mod meta;
 mod music;
+mod pictures;
 mod pty;
 mod resync;
 mod select;
@@ -212,6 +213,11 @@ pub fn grid(w: u32, h: u32, cell: f32, cw: f32) -> (u16, u16) {
     (rows as u16, cols as u16)
 }
 
+/// Width and height of a character, for programs that want to know.
+fn cell_px(cell: f32, cw: f32) -> (u32, u32) {
+    ((cell * cw).round().max(1.0) as u32, cell.round().max(1.0) as u32)
+}
+
 impl Core {
     pub fn new(o: &Opts, w: u32, h: u32) -> Result<Self, String> {
         let lib = Library::new(o.font.as_deref())?;
@@ -228,7 +234,7 @@ impl Core {
         }
         let quality = o.quality.or(sim.meta.picked);
         let audio = if o.script.is_some() { Audio::silent() } else { Audio::new(o.mute, o.music) };
-        Ok(Core { term: Term::spawn(&o.shell, rows, cols)?, sim, lib, audio, scroll: 0, quality: quality.unwrap_or(0), #[cfg(not(target_arch = "wasm32"))] judge: Default::default(), picked: quality.is_some(), dirty: true, prompt: None, clipboard: Default::default(), selection: None, dragging: false, clicked: None })
+        Ok(Core { term: Term::spawn(&o.shell, rows, cols, cell_px(o.cell, lib.cell_w))?, sim, lib, audio, scroll: 0, quality: quality.unwrap_or(0), #[cfg(not(target_arch = "wasm32"))] judge: Default::default(), picked: quality.is_some(), dirty: true, prompt: None, clipboard: Default::default(), selection: None, dragging: false, clicked: None })
     }
 
     /// Line under the cursor, i.e. what is about to be executed, and the part of it before the cursor.
@@ -236,7 +242,7 @@ impl Core {
         let s = self.term.parser.screen();
         let (last, col) = s.cursor_position();
         // Long commands wrap, so walk back to where the line really starts.
-        let full = |r: u16| s.row_wrapped(r) || s.cell(r, self.term.cols - 1).is_some_and(|c| c.has_contents());
+        let full = |r: u16| s.row_wrapped(r) || s.cell(r, self.term.cols - 1).is_some_and(|c| c.has_contents() && !c.contents().contains(pictures::is_mark));
         let mut first = last;
         while first > 0 && full(first - 1) {
             first -= 1;
@@ -336,7 +342,7 @@ impl Core {
             Action::Copy => {
                 let some = self.selection.as_ref().map(|s| s.text.clone()).filter(|t| !t.is_empty());
                 let said = if some.is_some() { "COPIED" } else { "COPIED THE LOT" };
-                let text = some.unwrap_or_else(|| self.term.parser.screen().contents());
+                let text = some.unwrap_or_else(|| pictures::plain(&self.term.parser.screen().contents()));
                 if self.clipboard.set(text) {
                     sim.popup(said, white);
                 }
@@ -511,7 +517,9 @@ impl Core {
         }
     }
 
-    pub fn resize(&mut self, rows: u16, cols: u16) {
+    /// `cell` is the height of a character in pixels.
+    pub fn resize(&mut self, rows: u16, cols: u16, cell: f32) {
+        self.term.set_cell(cell_px(cell, self.lib.cell_w));
         if (rows, cols) != (self.term.rows, self.term.cols) {
             self.term.resize(rows, cols);
             self.selection = None;
@@ -714,7 +722,7 @@ impl App {
     fn regrid(&mut self) {
         if let Some(w) = &mut self.win {
             let (r, c) = grid(w.cfg.width, w.cfg.height, self.cell, w.core.lib.cell_w);
-            w.core.resize(r, c);
+            w.core.resize(r, c, self.cell);
         }
     }
 
@@ -791,7 +799,7 @@ impl App {
         let view = frame.texture.create_view(&Default::default());
         let inst = w.core.sim.instances(&mut w.core.lib);
         let g = w.core.sim.globals(w.cfg.width, w.cfg.height);
-        w.gpu.render(&view, w.cfg.width, w.cfg.height, w.core.quality, &w.core.lib, &inst, g);
+        w.gpu.render(&view, w.cfg.width, w.cfg.height, w.core.quality, &w.core.lib, &inst, &w.core.sim.pictures, g);
         frame.present();
     }
 

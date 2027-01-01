@@ -1,7 +1,9 @@
 //! Where the electricity goes.
 use crate::mesh::{Library, Vertex};
+use crate::pictures::{Picture, Shown};
 use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
+use std::collections::HashMap;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -27,6 +29,15 @@ pub struct Globals {
     pub shocks: [[f32; 4]; 4],
     pub misc: [f32; 4],
     pub extra: [f32; 4],
+}
+
+/// Where a picture goes, and what part of it.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Panel {
+    at: [f32; 4],
+    part: [f32; 4],
+    depth: f32,
 }
 
 pub struct Quality {
@@ -80,6 +91,11 @@ pub struct Gpu {
     ibuf: wgpu::Buffer,
     inst: wgpu::Buffer,
     uploaded: usize,
+    /// The pictures on the screen, by uid.
+    textures: HashMap<u64, wgpu::BindGroup>,
+    panels: wgpu::Buffer,
+    picture_p: wgpu::RenderPipeline,
+    smooth: wgpu::Sampler,
     mesh_p: wgpu::RenderPipeline,
     light_p: wgpu::RenderPipeline,
     bright_p: wgpu::RenderPipeline,
@@ -222,6 +238,12 @@ impl Gpu {
             },
         ];
         let mesh_p = pipe("vs_mesh", "fs_mesh", &[&l0], &vb, &[HDR, HDR], true, false);
+        let panel = [wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Panel>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32],
+        }];
+        let picture_p = pipe("vs_picture", "fs_picture", &[&l0, &l_tex], &panel, &[HDR, HDR], true, false);
         let light_p = pipe("vs_full", "fs_light", &[&l0, &l_light], &[], &[HDR], false, true);
         let bright_p = pipe("vs_full", "fs_bright", &[&l0, &l_tex], &[], &[HDR], false, false);
         let h_p = pipe("vs_full", "fs_blurh", &[&l0, &l_tex], &[], &[HDR], false, false);
@@ -246,6 +268,12 @@ impl Gpu {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let smooth = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         // The default is not to blend anything.
         let near = device.create_sampler(&Default::default());
         Ok(Gpu {
@@ -255,6 +283,9 @@ impl Gpu {
             info,
             format: out,
             uploaded: 0,
+            textures: HashMap::new(),
+            panels: buffer(&device, 0, wgpu::BufferUsages::VERTEX),
+            picture_p, smooth,
             targets: None,
             device, queue, bg0, ubuf, mesh_p, light_p, bright_p, h_p, v_p, post_p, l_light, l_tex, samp, near,
         })
@@ -330,8 +361,42 @@ impl Gpu {
         }
     }
 
+    fn upload(&self, p: &Picture) -> wgpu::BindGroup {
+        let levels = p.w.max(p.h).ilog2() + 1;
+        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: p.w, height: p.h, depth_or_array_layers: 1 },
+            mip_level_count: levels,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let (mut w, mut h) = (p.w, p.h);
+        let mut small = vec![];
+        for level in 0..levels {
+            let px = if level == 0 { &p.rgba } else { &small };
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo { mip_level: level, ..tex.as_image_copy() },
+                px,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+            small = halve(px, w as usize, h as usize);
+            (w, h) = ((w / 2).max(1), (h / 2).max(1));
+        }
+        let view = tex.create_view(&Default::default());
+        let entry = |b| wgpu::BindGroupEntry { binding: b, resource: wgpu::BindingResource::TextureView(&view) };
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.l_tex,
+            entries: &[entry(3), entry(4), wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&self.smooth) }],
+        })
+    }
+
     /// `groups` is indexed by mesh id.
-    pub fn render(&mut self, out: &wgpu::TextureView, w: u32, h: u32, qi: usize, lib: &Library, groups: &[Vec<Instance>], mut g: Globals) {
+    pub fn render(&mut self, out: &wgpu::TextureView, w: u32, h: u32, qi: usize, lib: &Library, groups: &[Vec<Instance>], pictures: &[Shown], mut g: Globals) {
         if self.targets.as_ref().map(|t| t.key) != Some((w, h, qi)) {
             self.targets = None; // free before allocating: 5090 mode is hungry
             self.targets = Some(self.make_targets(w, h, qi));
@@ -349,6 +414,20 @@ impl Gpu {
             self.inst = buffer(&self.device, need * 3 / 2, wgpu::BufferUsages::VERTEX);
         }
         self.queue.write_buffer(&self.inst, 0, bytemuck::cast_slice(&all));
+
+        self.textures.retain(|uid, _| pictures.iter().any(|p| p.picture.uid == *uid));
+        for p in pictures {
+            if !self.textures.contains_key(&p.picture.uid) {
+                self.textures.insert(p.picture.uid, self.upload(&p.picture));
+            }
+        }
+        // Just behind the letters, each a hair in front of the one before.
+        let panels: Vec<Panel> = pictures.iter().enumerate().map(|(i, p)| Panel { at: p.at, part: p.part, depth: -0.22 + 0.1 * i as f32 / pictures.len() as f32 }).collect();
+        let need = std::mem::size_of_val(&panels[..]) as u64;
+        if need > self.panels.size() {
+            self.panels = buffer(&self.device, need * 3 / 2, wgpu::BufferUsages::VERTEX);
+        }
+        self.queue.write_buffer(&self.panels, 0, bytemuck::cast_slice(&panels));
 
         let t = self.targets.as_ref().unwrap();
         let q = &QUALITY[qi];
@@ -390,6 +469,14 @@ impl Gpu {
                     let m = lib.meshes[id];
                     rp.draw_indexed(m.first..m.first + m.count, 0, first..first + n);
                     first += n;
+                }
+            }
+            if !pictures.is_empty() {
+                rp.set_pipeline(&self.picture_p);
+                rp.set_vertex_buffer(0, self.panels.slice(..));
+                for (i, p) in (0..).zip(pictures) {
+                    rp.set_bind_group(1, &self.textures[&p.picture.uid], &[]);
+                    rp.draw(0..6, i..i + 1);
                 }
             }
         }
@@ -436,6 +523,20 @@ impl Gpu {
         }
         self.queue.submit([enc.finish()]);
     }
+}
+
+/// The same pixels at half the size, for looking at from far away.
+fn halve(px: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+    let mut out = Vec::with_capacity(nw * nh * 4);
+    for y in 0..nh {
+        let (a, b) = (&px[y * 2 * w * 4..], &px[(y * 2 + 1).min(h - 1) * w * 4..]);
+        for x in 0..nw {
+            let (l, r) = (x * 8, (x * 2 + 1).min(w - 1) * 4);
+            out.extend((0..4).map(|k| ((a[l + k] as u32 + a[r + k] as u32 + b[l + k] as u32 + b[r + k] as u32 + 2) / 4) as u8));
+        }
+    }
+    out
 }
 
 /// Somewhere to render when there is no window, and a way to get the pixels back.

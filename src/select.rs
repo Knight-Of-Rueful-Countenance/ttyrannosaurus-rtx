@@ -1,4 +1,5 @@
 //! Selecting text with the mouse, like the lesser terminals do.
+use crate::pictures::is_mark;
 use vt100::Screen;
 
 /// A gap between two letters: the row, and how many columns are to the left of it.
@@ -62,12 +63,12 @@ fn text(s: &mut Screen, (a, b): (Spot, Spot)) -> String {
             for c in from..to.min(cols) {
                 match s.cell(r, c) {
                     Some(x) if x.is_wide_continuation() => {}
-                    Some(x) if x.has_contents() => line += x.contents(),
+                    Some(x) if x.has_contents() && !x.contents().contains(is_mark) => line += x.contents(),
                     _ => line.push(' '),
                 }
             }
             // The console does not always say that a line wrapped, but a full one probably did.
-            let full = !s.alternate_screen() && s.cell(r, cols - 1).is_some_and(|x| x.has_contents() && x.contents() != " ");
+            let full = !s.alternate_screen() && s.cell(r, cols - 1).is_some_and(|x| x.has_contents() && x.contents() != " " && !x.contents().contains(is_mark));
             (line, s.row_wrapped(r) || full)
         });
         let Some((line, wraps)) = got else { continue };
@@ -90,7 +91,7 @@ pub fn word(s: &mut Screen, row: i32, col: u16) -> Option<(Spot, Spot)> {
             let x = s.cell(r, c)?;
             // The second half of a wide letter belongs to the first.
             let ch = if x.is_wide_continuation() { 'x' } else { x.contents().chars().next().unwrap_or(' ') };
-            Some(!ch.is_whitespace() && !"\"'`()[]{}<>|;,".contains(ch))
+            Some(!ch.is_whitespace() && !is_mark(ch) && !"\"'`()[]{}<>|;,".contains(ch))
         };
         if !part(col)? {
             return None;

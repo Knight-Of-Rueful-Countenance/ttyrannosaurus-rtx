@@ -63,7 +63,7 @@ pub fn measure(core: &mut Core, gpu: &mut Gpu, w: u32, h: u32, most: usize) -> u
     let g = core.sim.globals(w, h);
     choose(most, |q| {
         time(|| {
-            gpu.render(&view, w, h, q, &core.lib, &inst, g);
+            gpu.render(&view, w, h, q, &core.lib, &inst, &[], g);
             gpu.device.poll(wgpu::Maintain::Wait);
         })
     })

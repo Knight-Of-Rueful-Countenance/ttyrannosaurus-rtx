@@ -87,6 +87,36 @@ struct GBuf { @location(0) col: vec4f, @location(1) nrm: vec4f };
   return o;
 }
 
+// ---------------------------------------------------------------- pictures
+
+struct PicOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
+
+@vertex fn vs_picture(
+  @builtin(vertex_index) i: u32,
+  @location(0) at: vec4f, @location(1) part: vec4f, @location(2) z: f32,
+) -> PicOut {
+  var o: PicOut;
+  // Two triangles: 0 1 2, 2 1 3.
+  let k = select(i, 6u - i, i > 2u);
+  let c = vec2f(f32(k & 1u), f32(k >> 1u));
+  o.pos = g.vp * vec4f(mix(at.xy, at.zw, c), z, 1.0);
+  o.uv = mix(part.xy, part.zw, c);
+  return o;
+}
+
+@fragment fn fs_picture(i: PicOut) -> GBuf {
+  let c = textureSample(t_a, smp, i.uv);
+  if (c.a < 0.5) { discard; }
+  // Undo the film look that fs_post will add. A little short of white, or it would glow.
+  let x = pow(c.rgb, vec3f(2.2)) * 0.8;
+  let p = 0.03 - 0.59 * x;
+  let q = 2.51 - 2.43 * x;
+  var o: GBuf;
+  o.col = vec4f((sqrt(p * p + 0.56 * x * q) - p) / (2.0 * q), 0.0);
+  o.nrm = vec4f(0.0, 0.0, 1.0, 8.0);
+  return o;
+}
+
 // ---------------------------------------------------------------- fullscreen helpers
 
 struct FOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
@@ -362,6 +392,7 @@ fn path(px0: vec2i, p0: vec3f, v0: vec3f) -> vec3f {
     var n = nm.xyz;
     if (dot(n, v) > 0.0) { n = -n; }
     let m = nm.w;
+    if (m > 7.5) { acc += thr * c.rgb; break; } // a picture shines by itself
     acc += thr * direct(c, n) * select(1.0, 0.45, b == 0 && m < 2.5);
     if (b == bounces) { break; }
     let met = metal_of(m);
@@ -400,6 +431,7 @@ fn path(px0: vec2i, p0: vec3f, v0: vec3f) -> vec3f {
     return vec4f(env(v, i32(g.q.z)) * 0.17 * g.res.w, 1.0);
   }
   let p = unproject(i.uv, d);
+  if (textureLoad(t_nrm, px, 0).w > 7.5) { return vec4f(textureLoad(t_col, px, 0).rgb * g.res.w, 1.0); }
   var col = vec3f(0.0);
   let spp = i32(g.res.z);
   if (spp > 0) {

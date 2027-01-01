@@ -2395,6 +2395,7 @@ dependencies = [
  "arboard",
  "bytemuck",
  "cpal",
+ "flate2",
  "glam",
  "image",
  "js-sys",

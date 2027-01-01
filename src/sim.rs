@@ -12,6 +12,7 @@ use crate::audio::{Audio, Sfx};
 use crate::gpu::{Globals, Instance};
 use crate::mesh::{Library, CHIPS, COOKIE, CUBE, METEOR, REX};
 use crate::meta::{Habit, Kind, Meta, Sale, Stat, Ware, AD_REWARD, DISCOVERIES, DISCOVERY_REWARD, DONE, ITEMS, PULL_COST, QUESTS, RARITY, SHOP, TIERS, UPGRADES};
+use crate::pictures::{is_mark, Shown};
 use crate::term::Term;
 use glam::{vec3, vec4, EulerRot, Mat4, Quat, Vec3};
 use std::collections::VecDeque;
@@ -144,6 +145,8 @@ pub enum Panel {
 }
 
 pub struct Sim {
+    /// On the screen, with `at` in world units.
+    pub pictures: Vec<Shown>,
     pub rows: usize,
     pub cols: usize,
     pub calm: bool,
@@ -266,6 +269,7 @@ impl Sim {
             cols: 0,
             calm: false,
             in_tab: false,
+            pictures: vec![],
             material: meta.material,
             offers: offers::Offers::new(&meta),
             guilt: guilt::Guilt::new(),
@@ -822,6 +826,11 @@ impl Sim {
                 let Some(s) = screen.cell(r as u16, c as u16) else { continue };
                 let n = &mut next[r * cols + c];
                 n.ch = s.contents().chars().next().unwrap_or(' ');
+                // Part of a picture, which is drawn separately.
+                if is_mark(n.ch) {
+                    n.ch = ' ';
+                    continue;
+                }
                 let mut fg = color(s.fgcolor(), s.bold()).unwrap_or(FG);
                 // Black is what other terminals have behind everything anyway. Here that is the sky.
                 let mut bg = color(s.bgcolor(), false).filter(|_| s.bgcolor() != vt100::Color::Idx(0));
@@ -832,6 +841,11 @@ impl Sim {
                 }
                 (n.fg, n.bg, n.ul) = (fg, bg, s.underline());
             }
+        }
+        self.pictures = term.shown();
+        for p in &mut self.pictures {
+            let (x, y) = (|c: f32| (c - cols as f32 / 2.0) * self.cw, |r: f32| rows as f32 / 2.0 - r);
+            p.at = [x(p.at[0]), y(p.at[1]), x(p.at[2]), y(p.at[3])];
         }
         let (cr, cc) = screen.cursor_position();
         self.cursor = (cr as usize, cc as usize, !screen.hide_cursor());
