@@ -1,9 +1,11 @@
 //! Pictures in the terminal, by the kitty graphics protocol, so that `kitten icat` and friends work.
 //! https://sw.kovidgoyal.net/kitty/graphics-protocol/
+//! And by sixel, for those that are set in their ways.
 //!
 //! The cells under a picture are filled with marks: letters nobody uses, which say what part of which
 //! picture belongs there. So scrolling, clearing and writing over a picture need no code at all.
 //! Not done: animation, placeholders and relative placement.
+use crate::desixel::{self, Sixels};
 use crate::nest;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -110,6 +112,8 @@ pub fn glide(old: &[Shown], new: &mut [Shown], k: i32) {
 pub enum Piece {
     Text(Vec<u8>),
     Command(Vec<u8>),
+    /// Everything between ESC P and ESC \\.
+    Sixel(Vec<u8>),
     /// From here on, it is for a smaller one of us. See nest.rs.
     Open,
     Close,
@@ -117,11 +121,12 @@ pub enum Piece {
 }
 
 /// Finds graphics commands in the output: ESC _ G, then anything up to ESC \. And our own, with a t.
+/// And sixels: ESC P, numbers, and a q.
 #[derive(Default)]
 pub struct Splitter {
     state: State,
     command: Vec<u8>,
-    ours: bool,
+    kind: u8,
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -130,6 +135,7 @@ enum State {
     Text,
     Escape,
     Apc,
+    Dcs,
     Command,
     CommandEscape,
 }
@@ -155,14 +161,21 @@ impl Splitter {
                     self.state = if self.state == State::Text { State::Escape } else { State::CommandEscape };
                 }
                 State::Escape if b == b'_' => self.state = State::Apc,
-                State::Apc if b == b'G' || b == b't' => (self.state, self.ours) = (State::Command, b == b't'),
+                State::Apc if b == b'G' || b == b't' => (self.state, self.kind) = (State::Command, b),
+                State::Escape if b == b'P' => self.state = State::Dcs,
+                State::Dcs if (b.is_ascii_digit() || b == b';') && self.command.len() < 32 => self.command.push(b),
+                State::Dcs if b == b'q' => {
+                    self.command.push(b);
+                    (self.state, self.kind) = (State::Command, b);
+                }
                 State::CommandEscape if b == b'\\' => {
                     if !text.is_empty() {
                         out.push(Piece::Text(std::mem::take(&mut text)));
                     }
                     let c = std::mem::take(&mut self.command);
                     match &c[..] {
-                        _ if !self.ours => out.push(Piece::Command(c)),
+                        _ if self.kind == b'q' => out.push(Piece::Sixel(c)),
+                        _ if self.kind == b'G' => out.push(Piece::Command(c)),
                         nest::OPEN => out.push(Piece::Open),
                         nest::CLOSE => out.push(Piece::Close),
                         nest::HOME => out.push(Piece::Home),
@@ -173,7 +186,14 @@ impl Splitter {
                 }
                 // Not for us after all. Look at this byte again, as it may start something new.
                 s => {
-                    text.extend_from_slice(if s == State::Apc { b"\x1b_" } else { b"\x1b" });
+                    text.extend_from_slice(match s {
+                        State::Apc => b"\x1b_",
+                        State::Dcs => b"\x1bP",
+                        _ => b"\x1b",
+                    });
+                    if s == State::Dcs {
+                        text.append(&mut self.command);
+                    }
                     self.command.clear();
                     self.state = State::Text;
                     if b == 0x1b {
@@ -331,6 +351,10 @@ fn decode(k: &Keys, payload: Vec<u8>) -> Result<Picture, Failure> {
         }
         _ => return Err("EINVAL:Unknown image format"),
     };
+    fit(w, h, rgba)
+}
+
+fn fit(w: u32, h: u32, rgba: Vec<u8>) -> Result<Picture, Failure> {
     let (w, h, rgba) = if w.max(h) > SIDE {
         let img = image::RgbaImage::from_raw(w, h, rgba).ok_or("EINVAL:Bad image size")?;
         let to = |n: u32| (n as u64 * SIDE as u64 / w.max(h) as u64).max(1) as u32;
@@ -397,6 +421,39 @@ impl Pictures {
         }
         let about: Vec<String> = [b'i', b'I', b'p'].iter().filter(|n| k.num(**n) > 0).map(|n| format!("{}={}", *n as char, k.num(*n))).collect();
         Some(format!("\x1b_G{};{}\x1b\\", about.join(","), result.err().unwrap_or("OK")).into_bytes())
+    }
+
+    /// Show a sixel image. `fixed` means in the corner, rather than where the cursor is.
+    pub fn sixel<C: vt100::Callbacks>(&mut self, s: &[u8], term: &mut vt100::Parser<C>, cell: (u32, u32), fixed: bool) {
+        let Some(Sixels { w, h, rgba, over }) = desixel::decode(s, MAX) else { return };
+        let Ok(mut picture) = fit(w, h, rgba) else { return };
+        let (row, col) = term.screen().cursor_position();
+        let to = if fixed { (0, 0) } else { (row, col) };
+        if fixed {
+            term.process(b"\x1b[H");
+        }
+        // Exactly on top of another one: the next frame of something that moves.
+        let down = term.screen().scrollback();
+        term.screen_mut().set_scrollback(0);
+        let under = mark(term.screen(), to.0, to.1).filter(|m| (m.1, m.2) == (0, 0)).and_then(|m| self.placed.get(&m.0));
+        term.screen_mut().set_scrollback(down);
+        if let Some(old) = under.filter(|p| p.id >= OURS && (p.picture.w, p.picture.h) == (picture.w, picture.h)) {
+            if over {
+                let was = old.picture.rgba.chunks_exact(4);
+                picture.rgba.chunks_exact_mut(4).zip(was).filter(|(p, _)| p[3] == 0).for_each(|(p, o)| p.copy_from_slice(o));
+            }
+            let id = old.id;
+            self.forget(id);
+        }
+        let mut k = Keys::default();
+        if fixed {
+            k.0.insert(b'C', "1".into());
+        }
+        let id = self.store(&k, picture);
+        let _ = self.place(id, &k, term, cell);
+        // Below where it started, on its last row. Programs print a new line after it.
+        let back = if fixed { format!("\x1b[{};{}H", row + 1, col + 1) } else { format!("\x1b[{}G", col.min(term.screen().size().1 - 1) + 1) };
+        term.process(back.as_bytes());
     }
 
     fn find(&self, k: &Keys) -> Option<u32> {
@@ -602,6 +659,44 @@ mod tests {
         }
         // Cut short by something else, which still counts.
         assert_eq!(split(&["\x1b_Ga=t;AA\x1b[31mred"]).0, "\x1b[31mred");
+    }
+
+    #[test]
+    fn sixels_are_taken_out_of_the_text() {
+        let whole = "a\x1bP0;1;0q#1~\x1b\\b\x1bP+q544e\x1b\\c\x1bP1$r0m\x1b\\d";
+        for i in 0..whole.len() {
+            let (mut s, mut text, mut found) = (Splitter::default(), vec![], vec![]);
+            for p in [&whole[..i], &whole[i..]].iter().flat_map(|p| s.split(p.as_bytes())) {
+                match p {
+                    Piece::Text(t) => text.extend(t),
+                    Piece::Sixel(s) => found.push(String::from_utf8(s).unwrap()),
+                    p => panic!("{p:?}"),
+                }
+            }
+            assert_eq!(String::from_utf8(text).unwrap(), "ab\x1bP+q544e\x1b\\c\x1bP1$r0m\x1b\\d", "split at {i}");
+            assert_eq!(found, ["0;1;0q#1~"]);
+        }
+    }
+
+    #[test]
+    fn sixels_are_placed_and_painted_over() {
+        let mut r = Rig::new();
+        let show = |r: &mut Rig, s: &str, fixed| r.pics.sixel(s.as_bytes(), &mut r.term, CELL, fixed);
+        r.text("\x1b[2;3H");
+        show(&mut r, "q\"1;1;30;60#1;2;100;0;0!30~", false);
+        assert_eq!(r.shown(), [([2.0, 1.0, 5.0, 4.0], ALL)]);
+        assert_eq!(r.term.screen().cursor_position(), (3, 2), "on the last row, below the start");
+        // In the corner, over and over, while the cursor stays.
+        let mut r = Rig::new();
+        r.text("\x1b[5;5H");
+        show(&mut r, "0;1q\"1;1;20;20#1;2;100;0;0!20~", true);
+        show(&mut r, "0;1q\"1;1;20;20#1;2;0;100;0~", true);
+        assert_eq!(r.shown(), [([0.0, 0.0, 2.0, 1.0], ALL)]);
+        assert_eq!(r.term.screen().cursor_position(), (4, 4));
+        assert_eq!(r.pics.stored.len(), 1, "they do not pile up");
+        assert_eq!(r.pics.stored[0].picture.rgba[..8], [0, 255, 0, 255, 255, 0, 0, 255], "the rest of the old one is still there");
+        show(&mut r, "0;0q\"1;1;20;20#1;2;0;100;0~", true);
+        assert_eq!(r.pics.stored[0].picture.rgba[4..8], [0; 4], "unless it starts afresh");
     }
 
     struct Rig {

@@ -74,6 +74,8 @@ pub struct Term {
     nests: bool,
     repeats: Repeats,
     pictures: Pictures,
+    /// Sixels go in the corner, and the cursor stays where it is.
+    fixed: bool,
     /// Width and height of a character in pixels.
     cell: (u32, u32),
     /// Tail of the previous chunk, so split queries are still recognised.
@@ -110,6 +112,7 @@ impl Term {
             parser: vt100::Parser::new_with_callbacks(rows, cols, 5000, Bells::default()),
             repeats: Repeats::default(),
             pictures: Pictures::default(),
+            fixed: false,
             cell,
             tail: vec![],
             rows,
@@ -237,9 +240,25 @@ impl Term {
             self.write(b"\x1b[0n");
         }
         if asked(b"\x1b[c", &self.tail) || asked(b"\x1b[0c", &self.tail) {
-            self.write(b"\x1b[?62;22c");
+            // 4 is sixel.
+            self.write(b"\x1b[?62;4;22c");
         }
-        let keep = self.tail.len().saturating_sub(4);
+        // How many colours, and how big a picture can be, now and at most.
+        if asked(b"\x1b[?1;1;0S", &self.tail) || asked(b"\x1b[?1;4;0S", &self.tail) {
+            self.write(b"\x1b[?1;0;1024S");
+        }
+        if asked(b"\x1b[?2;1;0S", &self.tail) || asked(b"\x1b[?2;4;0S", &self.tail) {
+            let (w, h) = self.pixels();
+            self.write(format!("\x1b[?2;0;{w};{h}S").as_bytes());
+        }
+        for w in self.tail.windows(6).skip((old + 1).saturating_sub(6)) {
+            self.fixed = match w {
+                b"\x1b[?80h" => true,
+                b"\x1b[?80l" => false,
+                _ => self.fixed,
+            };
+        }
+        let keep = self.tail.len().saturating_sub(9);
         self.tail.drain(..keep);
     }
 
@@ -268,6 +287,7 @@ impl Term {
                             self.write(&reply);
                         }
                     }
+                    Piece::Sixel(s) => self.pictures.sixel(&s, &mut self.parser, self.cell, self.fixed),
                     Piece::Open | Piece::Close | Piece::Home => {}
                 }
             }

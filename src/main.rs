@@ -4,6 +4,7 @@
 mod audio;
 mod clip;
 mod console;
+mod desixel;
 mod gpu;
 #[cfg(not(target_arch = "wasm32"))]
 mod headless;
