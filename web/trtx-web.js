@@ -5,7 +5,6 @@ import { phone, tapped } from "./phone.js";
 const note = document.getElementById("note");
 const canvas = document.getElementById("trtx");
 const say = text => shell_output(new TextEncoder().encode(text));
-const SAVE = "trtx-save";
 let shell = null;
 let size = null;
 let failed = false;
@@ -19,7 +18,8 @@ function startShell() {
     else if (d.toast) toast(d.toast);
     else if (d.reset) {
       shell.terminate();
-      say("\x1bc");
+      // Out of any smaller dinosaurs first.
+      say("\x1b_trtx home\x1b\\\x1bc");
       startShell();
     } else if (d.pick) pick(d.pick);
     else if (d.arrived) toast(d.arrived.length === 1 ? `${d.arrived[0]} IS IN ~/files` : `${d.arrived.length} FILES ARE IN ~/files`);
@@ -104,11 +104,12 @@ globalThis.trtx = {
     return true;
   },
   askPaste: () => navigator.clipboard?.readText().then(pasted, () => console.warn("no clipboard for us; Ctrl+V still works")),
-  loadSave() {
-    try { return localStorage.getItem(SAVE) ?? undefined; } catch { return undefined; }
+  // One for each dinosaur within a dinosaur: save, save-1 and so on.
+  loadSave(name) {
+    try { return localStorage.getItem(`trtx-${name}`) ?? undefined; } catch { return undefined; }
   },
-  storeSave(text) {
-    try { localStorage.setItem(SAVE, text); } catch { /* private window: the dinosaur forgets */ }
+  storeSave(name, text) {
+    try { localStorage.setItem(`trtx-${name}`, text); } catch { /* private window: the dinosaur forgets */ }
   },
   ready() {
     note.hidden = true;

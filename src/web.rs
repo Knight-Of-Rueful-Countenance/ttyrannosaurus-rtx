@@ -15,9 +15,9 @@ extern "C" {
     #[wasm_bindgen(js_namespace = trtx, js_name = askPaste)]
     fn ask_paste();
     #[wasm_bindgen(js_namespace = trtx, js_name = loadSave)]
-    pub fn load_save() -> Option<String>;
+    pub fn load_save(name: &str) -> Option<String>;
     #[wasm_bindgen(js_namespace = trtx, js_name = storeSave)]
-    pub fn store_save(text: &str);
+    pub fn store_save(name: &str, text: &str);
     /// Whether there are only fingers, and no keyboard until somebody asks for one.
     #[wasm_bindgen(js_namespace = trtx)]
     pub fn phone() -> bool;

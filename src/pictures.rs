@@ -4,6 +4,7 @@
 //! The cells under a picture are filled with marks: letters nobody uses, which say what part of which
 //! picture belongs there. So scrolling, clearing and writing over a picture need no code at all.
 //! Not done: animation, placeholders and relative placement.
+use crate::nest;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -77,6 +78,17 @@ pub struct Shown {
     pub vel: f32,
 }
 
+impl Shown {
+    /// The uid of the picture that the GPU has of a smaller one of us. Real ones start at 1.
+    pub const INNER: u64 = 0;
+
+    /// One of us, over the whole screen.
+    pub fn inner(rows: u16, cols: u16) -> Shown {
+        let picture = Arc::new(Picture { uid: Self::INNER, w: 1, h: 1, rgba: vec![] });
+        Shown { picture, at: [0.0, 0.0, cols as f32, rows as f32], part: [0.0, 0.0, 1.0, 1.0], z: 0, shrunk: false, slot: u32::MAX, top: 0, off: 0.0, vel: 0.0 }
+    }
+}
+
 /// How many rows the pictures have moved up since `old`, if there are any to tell by.
 pub fn climbed(old: &[Shown], new: &[Shown]) -> Option<i32> {
     new.iter().find_map(|n| old.iter().find(|o| o.slot == n.slot).map(|o| o.top - n.top))
@@ -98,13 +110,18 @@ pub fn glide(old: &[Shown], new: &mut [Shown], k: i32) {
 pub enum Piece {
     Text(Vec<u8>),
     Command(Vec<u8>),
+    /// From here on, it is for a smaller one of us. See nest.rs.
+    Open,
+    Close,
+    Home,
 }
 
-/// Finds graphics commands in the output: ESC _ G, then anything up to ESC \.
+/// Finds graphics commands in the output: ESC _ G, then anything up to ESC \. And our own, with a t.
 #[derive(Default)]
 pub struct Splitter {
     state: State,
     command: Vec<u8>,
+    ours: bool,
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -138,12 +155,20 @@ impl Splitter {
                     self.state = if self.state == State::Text { State::Escape } else { State::CommandEscape };
                 }
                 State::Escape if b == b'_' => self.state = State::Apc,
-                State::Apc if b == b'G' => self.state = State::Command,
+                State::Apc if b == b'G' || b == b't' => (self.state, self.ours) = (State::Command, b == b't'),
                 State::CommandEscape if b == b'\\' => {
                     if !text.is_empty() {
                         out.push(Piece::Text(std::mem::take(&mut text)));
                     }
-                    out.push(Piece::Command(std::mem::take(&mut self.command)));
+                    let c = std::mem::take(&mut self.command);
+                    match &c[..] {
+                        _ if !self.ours => out.push(Piece::Command(c)),
+                        nest::OPEN => out.push(Piece::Open),
+                        nest::CLOSE => out.push(Piece::Close),
+                        nest::HOME => out.push(Piece::Home),
+                        // Somebody else's. Terminals ignore those.
+                        _ => {}
+                    }
                     self.state = State::Text;
                 }
                 // Not for us after all. Look at this byte again, as it may start something new.
@@ -560,6 +585,7 @@ mod tests {
             match p {
                 Piece::Text(t) => text += std::str::from_utf8(&t).unwrap(),
                 Piece::Command(c) => cmds.push(String::from_utf8(c).unwrap()),
+                p => panic!("{p:?}"),
             }
         }
         (text, cmds)

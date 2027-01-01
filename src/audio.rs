@@ -45,13 +45,15 @@ pub struct Audio {
     stream: Option<cpal::Stream>,
     /// Being recorded rather than played.
     taped: bool,
+    /// Somebody else has the speakers and conducts the orchestra.
+    guest: bool,
 }
 
 impl Audio {
     pub fn silent() -> Self {
         let shared: Arc<Shared> = Default::default();
         shared.music.store(true, Relaxed);
-        Audio { shared, stream: None, taped: false }
+        Audio { shared, stream: None, taped: false, guest: false }
     }
 
     /// Send the sound effects, without the music, to a mixer instead of the speakers.
@@ -75,7 +77,12 @@ impl Audio {
             let s = shared.clone();
             std::thread::spawn(move || s.score.set(music::render()));
         }
-        Audio { shared, stream, taped: false }
+        Audio { shared, stream, taped: false, guest: false }
+    }
+
+    /// For somebody else, who makes noise through us.
+    pub fn share(&self) -> Self {
+        Audio { shared: self.shared.clone(), stream: None, taped: self.taped, guest: true }
     }
 
     /// Called on every click and key: the first one is allowed to make noise.
@@ -102,6 +109,9 @@ impl Audio {
 
     /// Stem levels: strings and choir, ostinato, brass and drums.
     pub fn set_mix(&self, mix: [f32; 3]) {
+        if self.guest {
+            return;
+        }
         #[cfg(target_arch = "wasm32")]
         if let Some(s) = crate::web::take_score() {
             let _ = self.shared.score.set(s);
@@ -130,7 +140,7 @@ impl Audio {
     }
 
     pub fn play(&self, kind: Sfx, pitch: f32) {
-        if self.shared.muted.load(Relaxed) || (self.stream.is_none() && !self.taped) {
+        if self.shared.muted.load(Relaxed) || (self.stream.is_none() && !self.taped && !self.guest) {
             return;
         }
         let mut v = self.shared.voices.lock().unwrap();

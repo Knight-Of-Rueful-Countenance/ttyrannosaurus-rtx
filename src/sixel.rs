@@ -590,7 +590,7 @@ mod host {
     fn press(core: &mut Core, mut k: Vec<u8>, size: (u32, u32)) {
         if k.starts_with(b"\x1b[<") {
             if let Some(m) = mouse(&k, size) {
-                core.sim.set_mouse(m.at);
+                core.point(m.at);
                 if m.wheel != 0 {
                     core.wheel(m.wheel);
                     return core.mouse_moved();
@@ -754,7 +754,7 @@ mod host {
             let t0 = Instant::now();
             let inst = core.sim.instances(&mut core.lib);
             let g = core.sim.globals(w, h);
-            gpu.render(&screen.view, w, h, core.quality, &core.lib, &inst, &core.sim.pictures, g);
+            gpu.render(0, Some(&screen.view), w, h, core.quality, &core.lib, &inst, &core.sim.pictures, g);
             let px = screen.read(&gpu);
             let t1 = Instant::now();
             let frame = match &mut pic {

@@ -85,6 +85,25 @@ pub struct Gpu {
     pub queue: wgpu::Queue,
     pub info: wgpu::AdapterInfo,
     format: wgpu::TextureFormat,
+    /// One for each of us that is inside another, with the real window first.
+    views: Vec<View>,
+    picture_p: wgpu::RenderPipeline,
+    smooth: wgpu::Sampler,
+    mesh_p: wgpu::RenderPipeline,
+    light_p: wgpu::RenderPipeline,
+    bright_p: wgpu::RenderPipeline,
+    h_p: wgpu::RenderPipeline,
+    v_p: wgpu::RenderPipeline,
+    post_p: wgpu::RenderPipeline,
+    l0: wgpu::BindGroupLayout,
+    l_light: wgpu::BindGroupLayout,
+    l_tex: wgpu::BindGroupLayout,
+    samp: wgpu::Sampler,
+    near: wgpu::Sampler,
+}
+
+/// What it takes to draw one scene.
+struct View {
     bg0: wgpu::BindGroup,
     ubuf: wgpu::Buffer,
     vbuf: wgpu::Buffer,
@@ -94,19 +113,9 @@ pub struct Gpu {
     /// The pictures on the screen, by uid.
     textures: HashMap<u64, wgpu::BindGroup>,
     panels: wgpu::Buffer,
-    picture_p: wgpu::RenderPipeline,
-    smooth: wgpu::Sampler,
-    mesh_p: wgpu::RenderPipeline,
-    light_p: wgpu::RenderPipeline,
-    bright_p: wgpu::RenderPipeline,
-    h_p: wgpu::RenderPipeline,
-    v_p: wgpu::RenderPipeline,
-    post_p: wgpu::RenderPipeline,
-    l_light: wgpu::BindGroupLayout,
-    l_tex: wgpu::BindGroupLayout,
-    samp: wgpu::Sampler,
-    near: wgpu::Sampler,
     targets: Option<Targets>,
+    /// Its size and the finished picture, if it goes into the scene around it rather than to a window.
+    framed: Option<((u32, u32), wgpu::TextureView, wgpu::BindGroup)>,
 }
 
 fn buffer(d: &wgpu::Device, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -250,19 +259,6 @@ impl Gpu {
         let v_p = pipe("vs_full", "fs_blurv", &[&l0, &l_tex], &[], &[HDR], false, false);
         let post_p = pipe("vs_full", "fs_post", &[&l0, &l_tex], &[], &[out], false, false);
 
-        let ubuf = buffer(&device, SLOT * MAX_PASSES, wgpu::BufferUsages::UNIFORM);
-        let bg0 = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &l0,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &ubuf,
-                    offset: 0,
-                    size: std::num::NonZeroU64::new(std::mem::size_of::<Globals>() as u64),
-                }),
-            }],
-        });
         let samp = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -277,22 +273,66 @@ impl Gpu {
         // The default is not to blend anything.
         let near = device.create_sampler(&Default::default());
         Ok(Gpu {
-            vbuf: buffer(&device, 0, wgpu::BufferUsages::VERTEX),
-            ibuf: buffer(&device, 0, wgpu::BufferUsages::INDEX),
-            inst: buffer(&device, 0, wgpu::BufferUsages::VERTEX),
             info,
             format: out,
+            views: vec![],
+            picture_p, smooth,
+            device, queue, mesh_p, light_p, bright_p, h_p, v_p, post_p, l0, l_light, l_tex, samp, near,
+        })
+    }
+
+    fn make_view(&self) -> View {
+        let ubuf = buffer(&self.device, SLOT * MAX_PASSES, wgpu::BufferUsages::UNIFORM);
+        let bg0 = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.l0,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &ubuf,
+                    offset: 0,
+                    size: std::num::NonZeroU64::new(std::mem::size_of::<Globals>() as u64),
+                }),
+            }],
+        });
+        let none = |usage| buffer(&self.device, 0, usage);
+        View {
+            bg0,
+            ubuf,
+            vbuf: none(wgpu::BufferUsages::VERTEX),
+            ibuf: none(wgpu::BufferUsages::INDEX),
+            inst: none(wgpu::BufferUsages::VERTEX),
             uploaded: 0,
             textures: HashMap::new(),
-            panels: buffer(&device, 0, wgpu::BufferUsages::VERTEX),
-            picture_p, smooth,
+            panels: none(wgpu::BufferUsages::VERTEX),
             targets: None,
-            device, queue, bg0, ubuf, mesh_p, light_p, bright_p, h_p, v_p, post_p, l_light, l_tex, samp, near,
-        })
+            framed: None,
+        }
+    }
+
+    /// Let go of everything from this level on.
+    pub fn forget(&mut self, level: usize) {
+        self.views.truncate(level);
+    }
+
+    /// Something to draw on that can then be a picture.
+    fn make_frame(&self, w: u32, h: u32) -> (wgpu::TextureView, wgpu::BindGroup) {
+        let view = self.canvas(w, h, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
+        let entry = |b| wgpu::BindGroupEntry { binding: b, resource: wgpu::BindingResource::TextureView(&view) };
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.l_tex,
+            entries: &[entry(3), entry(4), wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&self.smooth) }],
+        });
+        (view, bg)
     }
 
     /// Somewhere to draw what nobody will see.
     pub fn scratch(&self, w: u32, h: u32) -> wgpu::TextureView {
+        self.canvas(w, h, wgpu::TextureUsages::RENDER_ATTACHMENT)
+    }
+
+    fn canvas(&self, w: u32, h: u32, usage: wgpu::TextureUsages) -> wgpu::TextureView {
         let tex = self.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -300,7 +340,7 @@ impl Gpu {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: self.format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage,
             view_formats: &[],
         });
         tex.create_view(&Default::default())
@@ -398,47 +438,65 @@ impl Gpu {
         })
     }
 
-    /// `groups` is indexed by mesh id.
-    pub fn render(&mut self, out: &wgpu::TextureView, w: u32, h: u32, qi: usize, lib: &Library, groups: &[Vec<Instance>], pictures: &[Shown], mut g: Globals) {
-        if self.targets.as_ref().map(|t| t.key) != Some((w, h, qi)) {
-            self.targets = None; // free before allocating: 5090 mode is hungry
-            self.targets = Some(self.make_targets(w, h, qi));
+    /// `groups` is indexed by mesh id. Without an `out`, the result becomes a picture in the scene one level up.
+    /// Draw the innermost first.
+    pub fn render(&mut self, level: usize, out: Option<&wgpu::TextureView>, w: u32, h: u32, qi: usize, lib: &Library, groups: &[Vec<Instance>], pictures: &[Shown], g: Globals) {
+        while self.views.len() <= level {
+            self.views.push(self.make_view());
         }
-        if lib.verts.len() != self.uploaded {
-            self.uploaded = lib.verts.len();
-            self.vbuf = buffer(&self.device, (lib.verts.len() * 24) as u64, wgpu::BufferUsages::VERTEX);
-            self.ibuf = buffer(&self.device, (lib.indices.len() * 4) as u64, wgpu::BufferUsages::INDEX);
-            self.queue.write_buffer(&self.vbuf, 0, bytemuck::cast_slice(&lib.verts));
-            self.queue.write_buffer(&self.ibuf, 0, bytemuck::cast_slice(&lib.indices));
+        // So that it can be changed while the rest of us is being used.
+        let mut views = std::mem::take(&mut self.views);
+        let (v, inner) = views[level..].split_first_mut().unwrap();
+        let inner = inner.first().and_then(|i| i.framed.as_ref()).map(|(_, _, bg)| bg);
+        self.render_view(v, inner, out, w, h, qi, lib, groups, pictures, g);
+        self.views = views;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_view(&self, v: &mut View, inner: Option<&wgpu::BindGroup>, out: Option<&wgpu::TextureView>, w: u32, h: u32, qi: usize, lib: &Library, groups: &[Vec<Instance>], pictures: &[Shown], mut g: Globals) {
+        if out.is_none() && v.framed.as_ref().map(|f| f.0) != Some((w, h)) {
+            let (view, bg) = self.make_frame(w, h);
+            v.framed = Some(((w, h), view, bg));
+        }
+        if v.targets.as_ref().map(|t| t.key) != Some((w, h, qi)) {
+            v.targets = None; // free before allocating: 5090 mode is hungry
+            v.targets = Some(self.make_targets(w, h, qi));
+        }
+        if lib.verts.len() != v.uploaded {
+            v.uploaded = lib.verts.len();
+            v.vbuf = buffer(&self.device, (lib.verts.len() * 24) as u64, wgpu::BufferUsages::VERTEX);
+            v.ibuf = buffer(&self.device, (lib.indices.len() * 4) as u64, wgpu::BufferUsages::INDEX);
+            self.queue.write_buffer(&v.vbuf, 0, bytemuck::cast_slice(&lib.verts));
+            self.queue.write_buffer(&v.ibuf, 0, bytemuck::cast_slice(&lib.indices));
         }
         let all: Vec<Instance> = groups.iter().flatten().copied().collect();
         let need = (all.len() * std::mem::size_of::<Instance>()) as u64;
-        if need > self.inst.size() {
-            self.inst = buffer(&self.device, need * 3 / 2, wgpu::BufferUsages::VERTEX);
+        if need > v.inst.size() {
+            v.inst = buffer(&self.device, need * 3 / 2, wgpu::BufferUsages::VERTEX);
         }
-        self.queue.write_buffer(&self.inst, 0, bytemuck::cast_slice(&all));
+        self.queue.write_buffer(&v.inst, 0, bytemuck::cast_slice(&all));
 
-        self.textures.retain(|uid, _| pictures.iter().any(|p| p.picture.uid == *uid));
+        v.textures.retain(|uid, _| pictures.iter().any(|p| p.picture.uid == *uid));
         for p in pictures {
-            if !self.textures.contains_key(&p.picture.uid) {
-                self.textures.insert(p.picture.uid, self.upload(&p.picture, p.shrunk));
+            if p.picture.uid != Shown::INNER && !v.textures.contains_key(&p.picture.uid) {
+                v.textures.insert(p.picture.uid, self.upload(&p.picture, p.shrunk));
             }
         }
         // Just behind the letters, each a hair in front of the one before.
         let panels: Vec<Panel> = pictures.iter().enumerate().map(|(i, p)| Panel { at: [p.at[0], p.at[1] + p.off, p.at[2], p.at[3] + p.off], part: p.part, depth: -0.22 + 0.1 * i as f32 / pictures.len() as f32 }).collect();
         let need = std::mem::size_of_val(&panels[..]) as u64;
-        if need > self.panels.size() {
-            self.panels = buffer(&self.device, need * 3 / 2, wgpu::BufferUsages::VERTEX);
+        if need > v.panels.size() {
+            v.panels = buffer(&self.device, need * 3 / 2, wgpu::BufferUsages::VERTEX);
         }
-        self.queue.write_buffer(&self.panels, 0, bytemuck::cast_slice(&panels));
+        self.queue.write_buffer(&v.panels, 0, bytemuck::cast_slice(&panels));
 
-        let t = self.targets.as_ref().unwrap();
+        let t = v.targets.as_ref().unwrap();
         let q = &QUALITY[qi];
         let base = g.cam[3] * 60.0 % 10000.0;
         for p in 0..q.passes {
             g.res = [t.size.0 as f32, t.size.1 as f32, q.spp as f32, 1.0 / q.passes as f32];
             g.q = [q.steps as f32, q.bounces as f32, q.octaves as f32, (base as u32 * 37 + p) as f32];
-            self.queue.write_buffer(&self.ubuf, p as u64 * SLOT, bytemuck::bytes_of(&g));
+            self.queue.write_buffer(&v.ubuf, p as u64 * SLOT, bytemuck::bytes_of(&g));
         }
 
         let att = |view, load| {
@@ -461,13 +519,13 @@ impl Gpu {
                 ..Default::default()
             });
             rp.set_pipeline(&self.mesh_p);
-            rp.set_bind_group(0, &self.bg0, &[0]);
-            rp.set_vertex_buffer(0, self.vbuf.slice(..));
-            rp.set_vertex_buffer(1, self.inst.slice(..));
-            rp.set_index_buffer(self.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+            rp.set_bind_group(0, &v.bg0, &[0]);
+            rp.set_vertex_buffer(0, v.vbuf.slice(..));
+            rp.set_vertex_buffer(1, v.inst.slice(..));
+            rp.set_index_buffer(v.ibuf.slice(..), wgpu::IndexFormat::Uint32);
             let mut first = 0u32;
-            for (id, v) in groups.iter().enumerate() {
-                let n = v.len() as u32;
+            for (id, group) in groups.iter().enumerate() {
+                let n = group.len() as u32;
                 if n > 0 {
                     let m = lib.meshes[id];
                     rp.draw_indexed(m.first..m.first + m.count, 0, first..first + n);
@@ -476,9 +534,11 @@ impl Gpu {
             }
             if !pictures.is_empty() {
                 rp.set_pipeline(&self.picture_p);
-                rp.set_vertex_buffer(0, self.panels.slice(..));
+                rp.set_vertex_buffer(0, v.panels.slice(..));
                 for (i, p) in (0..).zip(pictures) {
-                    rp.set_bind_group(1, &self.textures[&p.picture.uid], &[]);
+                    let bg = if p.picture.uid == Shown::INNER { inner } else { v.textures.get(&p.picture.uid) };
+                    let Some(bg) = bg else { continue };
+                    rp.set_bind_group(1, bg, &[]);
                     rp.draw(0..6, i..i + 1);
                 }
             }
@@ -498,7 +558,7 @@ impl Gpu {
                     if y1 > y0 {
                         rp.set_scissor_rect(0, y0, t.size.0, y1 - y0);
                         rp.set_pipeline(&self.light_p);
-                        rp.set_bind_group(0, &self.bg0, &[p * SLOT as u32]);
+                        rp.set_bind_group(0, &v.bg0, &[p * SLOT as u32]);
                         rp.set_bind_group(1, &t.bg_light, &[]);
                         rp.draw(0..3, 0..1);
                     }
@@ -509,6 +569,7 @@ impl Gpu {
                 }
             }
         }
+        let out = out.unwrap_or_else(|| &v.framed.as_ref().unwrap().1);
         for (view, pipe, bg) in [
             (&t.b1, &self.bright_p, &t.bg_bright),
             (&t.b2, &self.h_p, &t.bg_h),
@@ -520,7 +581,7 @@ impl Gpu {
                 ..Default::default()
             });
             rp.set_pipeline(pipe);
-            rp.set_bind_group(0, &self.bg0, &[0]);
+            rp.set_bind_group(0, &v.bg0, &[0]);
             rp.set_bind_group(1, bg, &[]);
             rp.draw(0..3, 0..1);
         }

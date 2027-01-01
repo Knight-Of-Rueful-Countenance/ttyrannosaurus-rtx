@@ -4,7 +4,7 @@ set -e
 T=$1
 find "$T/root" "$T/etc/inittab" "$T/etc/motd" "$T/etc/profile" -type f -exec chmod 644 {} +
 chmod +x "$T/etc/start" "$T/etc/fit" "$T/etc/terminal"
-chmod 755 "$T"/usr/bin/sudo "$T"/usr/bin/curl "$T"/usr/bin/ping "$T"/usr/bin/upload "$T"/usr/bin/download "$T"/usr/bin/factory-reset "$T"/usr/bin/wget "$T"/usr/bin/apt "$T"/usr/lib/apt/bin/*
+chmod 755 "$T"/usr/bin/sudo "$T"/usr/bin/curl "$T"/usr/bin/ping "$T"/usr/bin/upload "$T"/usr/bin/download "$T"/usr/bin/factory-reset "$T"/usr/bin/trtx "$T"/usr/bin/wget "$T"/usr/bin/apt "$T"/usr/lib/apt/bin/*
 
 ln -sf apt "$T/usr/bin/apt-get"
 

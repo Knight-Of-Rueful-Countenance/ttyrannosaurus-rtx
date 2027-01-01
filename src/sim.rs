@@ -411,7 +411,7 @@ impl Sim {
         (self.ad, self.open) = (None, None);
     }
 
-    fn panel_open(&self) -> bool {
+    pub fn panel_open(&self) -> bool {
         self.ad.is_some() || self.open.is_some()
     }
 
@@ -566,6 +566,13 @@ impl Sim {
         let (m, first) = (self.mouse_at(0.0), self.home(0, 0));
         let row = (first.y + 0.5 - m.y).floor().clamp(0.0, self.rows as f32 - 1.0);
         (row as i32, ((m.x - first.x) / self.cw + 0.5).clamp(0.0, self.cols as f32))
+    }
+
+    /// How far along and down the screen the mouse is, if it is on it.
+    pub fn pointed_part(&self) -> Option<[f32; 2]> {
+        let (m, first) = (self.mouse_at(0.0), self.home(0, 0));
+        let at = [((m.x - first.x) / self.cw + 0.5) / self.cols as f32, (first.y + 0.5 - m.y) / self.rows as f32];
+        at.iter().all(|x| (0.0..1.0).contains(x)).then_some(at)
     }
 
     /// Handles a left click, returning anything that needs more than the simulation to carry out.

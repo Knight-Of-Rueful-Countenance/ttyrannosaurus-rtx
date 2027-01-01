@@ -16,6 +16,7 @@ mod mesh;
 mod meta;
 mod mouse;
 mod music;
+mod nest;
 mod pictures;
 mod pty;
 mod resync;
@@ -184,6 +185,8 @@ pub struct Core {
     pub shift: bool,
     /// The button a program has been told is down, and the cell it last heard about.
     told: (Option<u32>, (u16, u16)),
+    /// A smaller one of us, if somebody has started one in here.
+    inner: Option<Box<nest::Nest>>,
     /// When and where the mouse last went down, and how many times in a row.
     clicked: Option<(Instant, (i32, u16), u32)>,
 }
@@ -239,7 +242,12 @@ impl Core {
         }
         let quality = o.quality.or(sim.meta.picked);
         let audio = if o.script.is_some() { Audio::silent() } else { Audio::new(o.mute, o.music) };
-        Ok(Core { term: Term::spawn(&o.shell, rows, cols, cell_px(o.cell, lib.cell_w))?, sim, lib, audio, scroll: 0, quality: quality.unwrap_or(0), #[cfg(not(target_arch = "wasm32"))] judge: Default::default(), picked: quality.is_some(), dirty: true, prompt: None, clipboard: Default::default(), selection: None, dragging: false, shift: false, told: (None, (0, 0)), clicked: None })
+        let term = Term::spawn(&o.shell, rows, cols, cell_px(o.cell, lib.cell_w))?;
+        Ok(Self::with(term, sim, lib, audio, quality.unwrap_or(0), quality.is_some()))
+    }
+
+    fn with(term: Term, sim: Sim, lib: Library, audio: Audio, quality: usize, picked: bool) -> Self {
+        Core { term, sim, lib, audio, scroll: 0, quality, #[cfg(not(target_arch = "wasm32"))] judge: Default::default(), picked, dirty: true, prompt: None, clipboard: Default::default(), selection: None, dragging: false, shift: false, told: (None, (0, 0)), inner: None, clicked: None }
     }
 
     /// Line under the cursor, i.e. what is about to be executed, and the part of it before the cursor.
@@ -381,6 +389,9 @@ impl Core {
     /// The left button went down: on something that wants to be clicked, or else on the text.
     /// Two clicks choose a word, three a line.
     pub fn mouse_down(&mut self) {
+        if let Some(c) = self.under_mouse() {
+            return c.mouse_down();
+        }
         self.dragging = false;
         if self.sim.wants_click() {
             if let Some(a) = self.sim.click(&self.audio) {
@@ -412,6 +423,9 @@ impl Core {
     }
 
     pub fn mouse_moved(&mut self) {
+        if let Some(n) = &mut self.inner {
+            return n.core.mouse_moved();
+        }
         // What was pressed there is let go of there, wherever the mouse has been.
         if self.told.0.is_some() || !self.dragging && self.mouse_is_theirs() {
             return self.tell(mouse::Event::Move(self.told.0));
@@ -438,6 +452,9 @@ impl Core {
 
     /// Copies if there is something to copy, and pastes otherwise. Two fingers on a touchpad.
     pub fn right_click(&mut self) {
+        if let Some(c) = self.under_mouse() {
+            return c.right_click();
+        }
         self.dragging = false;
         if self.mouse_is_theirs() {
             self.tell(mouse::Event::Press(mouse::RIGHT));
@@ -450,6 +467,9 @@ impl Core {
     }
 
     pub fn mouse_up(&mut self) {
+        if let Some(n) = &mut self.inner {
+            n.core.mouse_up();
+        }
         self.dragging = false;
         if let Some(b) = self.told.0.take() {
             self.tell(mouse::Event::Release(b));
@@ -458,8 +478,12 @@ impl Core {
 
     /// A key press: an open menu gets first refusal, everything else goes to the shell.
     pub fn press(&mut self, ui: Ui, bytes: &[u8]) {
-        if !self.menu_key(ui) {
-            self.send(bytes);
+        if self.menu_key(ui) {
+            return;
+        }
+        match &mut self.inner {
+            Some(n) => n.core.press(ui, bytes),
+            None => self.send(bytes),
         }
     }
 
@@ -524,6 +548,9 @@ impl Core {
     }
 
     pub fn paste(&mut self, text: &str) {
+        if let Some(n) = &mut self.inner {
+            return n.core.paste(text);
+        }
         let mut t = text.replace("\r\n", "\r").replace('\n', "\r");
         if self.term.parser.screen().bracketed_paste() {
             // Never let pasted text terminate the bracket early.
@@ -548,6 +575,9 @@ impl Core {
 
     /// Scroll back, or press the arrow keys in full-screen apps.
     pub fn wheel(&mut self, lines: i32) {
+        if let Some(n) = &mut self.inner {
+            return n.core.wheel(lines);
+        }
         if self.mouse_is_theirs() {
             // One notch is three lines.
             for _ in 0..lines.unsigned_abs().div_ceil(3) {
@@ -573,6 +603,7 @@ impl Core {
 
     pub fn tick(&mut self, dt: f32) {
         let news = self.term.pump();
+        self.tick_inner(dt);
         let s = self.term.parser.screen_mut();
         if news && self.selection.as_mut().is_some_and(|x| !x.follow(s)) {
             self.selection = None;
@@ -794,15 +825,15 @@ impl App {
                 }
                 #[cfg(target_arch = "wasm32")]
                 w.core.audio.wake();
-                w.core.sim.set_mouse([t.location.x as f32 / w.cfg.width as f32, t.location.y as f32 / w.cfg.height as f32]);
+                w.core.point([t.location.x as f32 / w.cfg.width as f32, t.location.y as f32 / w.cfg.height as f32]);
                 #[cfg(target_arch = "wasm32")]
-                if !w.core.sim.wants_click() {
+                if !w.core.wants_click() {
                     web::tapped();
                 }
                 w.core.mouse_down();
                 w.core.mouse_up();
                 // Fingers do not hover.
-                w.core.sim.set_mouse([-1.0, -1.0]);
+                w.core.point([-1.0, -1.0]);
             }
             _ => {}
         }
@@ -827,11 +858,10 @@ impl App {
         if judge::review(&mut w.core, &mut w.gpu, (w.cfg.width, w.cfg.height), dt, self.fps) {
             (self.last, self.fps) = (Instant::now(), 60.0);
         }
-        self.slow = if self.fps < 20.0 && w.core.quality > 0 { self.slow + dt } else { 0.0 };
+        self.slow = if self.fps < 20.0 && w.core.greed() > 0 { self.slow + dt } else { 0.0 };
         // Browsers will not say what the GPU is, so start in the middle and find out.
-        if cfg!(target_arch = "wasm32") && !w.core.picked && self.slow > 2.5 {
-            (w.core.quality, self.slow, self.fps) = (w.core.quality - 1, 0.0, 30.0);
-            w.core.sim.popup(QUALITY[w.core.quality].name, [1.0, 0.7, 0.1]);
+        if cfg!(target_arch = "wasm32") && self.slow > 2.5 && w.core.ease() {
+            (self.slow, self.fps) = (0.0, 30.0);
         }
         if self.slow > 5.0 {
             w.core.sim.hint(Hint::Quality);
@@ -841,9 +871,7 @@ impl App {
             Err(_) => return w.surface.configure(&w.gpu.device, &w.cfg),
         };
         let view = frame.texture.create_view(&Default::default());
-        let inst = w.core.sim.instances(&mut w.core.lib);
-        let g = w.core.sim.globals(w.cfg.width, w.cfg.height);
-        w.gpu.render(&view, w.cfg.width, w.cfg.height, w.core.quality, &w.core.lib, &inst, &w.core.sim.pictures, g);
+        w.core.draw(&mut w.gpu, Some(&view), w.cfg.width, w.cfg.height);
         frame.present();
     }
 
@@ -851,7 +879,7 @@ impl App {
         let (ctrl, shift) = (self.mods.control_key(), self.mods.shift_key());
         if let PhysicalKey::Code(code) = e.physical_key {
             if let (true, true, Some(a), Some(w)) = (ctrl, shift, shortcut(code), &mut self.win) {
-                return w.core.act(a);
+                return w.core.focus().act(a);
             }
             let zoom = match code {
                 KeyCode::Equal | KeyCode::NumpadAdd => 2.0,
@@ -867,20 +895,21 @@ impl App {
         #[cfg(target_arch = "wasm32")]
         {
             w.core.audio.wake();
-            if let (Key::Character(s), true, false) = (&e.logical_key, w.core.sim.is_open(Panel::Menu), ctrl) {
+            let core = w.core.focus();
+            if let (Key::Character(s), true, false) = (&e.logical_key, core.sim.is_open(Panel::Menu), ctrl) {
                 let c = s.chars().next().unwrap_or(' ').to_ascii_uppercase();
-                if let Some(a) = w.core.sim.menu_letter(c) {
-                    return w.core.act(a);
+                if let Some(a) = core.sim.menu_letter(c) {
+                    return core.act(a);
                 }
             }
             match e.logical_key {
-                Key::Named(NamedKey::F1) => return w.core.act(Action::Menu),
-                Key::Named(NamedKey::F2) => return w.core.act(Action::Dismiss),
-                Key::Character(ref s) if ctrl && s.eq_ignore_ascii_case("c") && w.core.copy_selected() => return,
+                Key::Named(NamedKey::F1) => return core.act(Action::Menu),
+                Key::Named(NamedKey::F2) => return core.act(Action::Dismiss),
+                Key::Character(ref s) if ctrl && s.eq_ignore_ascii_case("c") && core.copy_selected() => return,
                 _ => {}
             }
         }
-        let app = w.core.term.parser.screen().application_cursor();
+        let app = w.core.innermost().term.parser.screen().application_cursor();
         if let Some(b) = encode(&e.logical_key, e.text.as_deref(), self.mods, app) {
             let ui = match &e.logical_key {
                 Key::Named(NamedKey::ArrowUp) => Ui::Up,
@@ -1010,13 +1039,13 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(w) = &mut self.win {
                     let uv = [position.x as f32 / w.cfg.width as f32, position.y as f32 / w.cfg.height as f32];
-                    w.core.sim.set_mouse(uv);
+                    w.core.point(uv);
                     w.core.mouse_moved();
                 }
             }
             WindowEvent::CursorLeft { .. } => {
                 if let Some(w) = &mut self.win {
-                    w.core.sim.set_mouse([-1.0, -1.0]);
+                    w.core.point([-1.0, -1.0]);
                 }
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {

@@ -87,15 +87,14 @@ pub fn run(o: Opts) -> Result<(), String> {
         core.quality = default_quality(&gpu.info);
     }
     println!("grid: {}x{}", core.term.cols, core.term.rows);
+    core.term.allow_nests();
     let screen = Offscreen::new(&gpu, w, h);
 
     fn draw(core: &mut Core, gpu: &mut Gpu, view: &wgpu::TextureView, w: u32, h: u32) {
         let q = core.quality;
         core.sim.hud = QUALITY[q].name.into();
         core.sim.add_meta_hud();
-        let inst = core.sim.instances(&mut core.lib);
-        let g = core.sim.globals(w, h);
-        gpu.render(view, w, h, q, &core.lib, &inst, &core.sim.pictures, g);
+        core.draw(gpu, Some(view), w, h);
     }
 
     let mut film: Option<Film> = None;
@@ -157,7 +156,7 @@ pub fn run(o: Opts) -> Result<(), String> {
                     "DISMISS" => Action::Dismiss,
                     _ => ACTIONS.iter().find(|e| e.name == arg).ok_or_else(bad)?.action,
                 };
-                core.act(a);
+                core.focus().act(a);
             }
             "pull" => core.sim.pull(&core.audio),
             "shop" => core.sim.toggle(Panel::Shop),
@@ -190,7 +189,7 @@ pub fn run(o: Opts) -> Result<(), String> {
                 let (x, y) = arg.split_once(' ').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))).ok_or_else(bad)?;
                 // Refresh the camera so the click lands where the last frame showed it.
                 core.sim.globals(w, h);
-                core.sim.set_mouse([x, y]);
+                core.point([x, y]);
                 core.mouse_moved();
                 if cmd != "mouse" {
                     core.mouse_down();
@@ -217,7 +216,7 @@ pub fn run(o: Opts) -> Result<(), String> {
                 let (what, file) = arg.split_once(' ').ok_or_else(bad)?;
                 let inst = core.sim.poster(what, &mut core.lib).ok_or_else(bad)?;
                 let g = core.sim.globals(w, h);
-                gpu.render(&screen.view, w, h, core.quality, &core.lib, &inst, &[], g);
+                gpu.render(0, Some(&screen.view), w, h, core.quality, &core.lib, &inst, &[], g);
                 let mut px = screen.read(&gpu);
                 if what == "background" {
                     // The page has to stay readable on top of it.
@@ -252,7 +251,7 @@ pub fn run(o: Opts) -> Result<(), String> {
                 }
             }
             "expect" => {
-                let s = core.term.parser.screen().contents();
+                let s = core.innermost().term.parser.screen().contents();
                 if !s.contains(arg) {
                     return Err(format!("line {}: expected {arg:?} on screen, got:\n{s}", no + 1));
                 }

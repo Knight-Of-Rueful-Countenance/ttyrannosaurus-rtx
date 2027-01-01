@@ -80,6 +80,9 @@ This also means that `trtx --kitty` runs inside TTYrannosaurus RTX, and inside t
 the one you are typing in, and clicks go to whichever cookie is under the mouse. Each has its own dinosaur, cookie and orchestra. Nobody
 has found the bottom yet.
 
+In the web version, type `trtx`. The Linux in there has no GPU, so the page draws the inner ones on yours, and the bottom is
+six levels down. They share one orchestra, and each keeps its own Amber. `exit` goes back up.
+
 ## Things that happen
 
 - Typed letters fall from orbit. Backspaced letters explode. Fast typing builds a combo.

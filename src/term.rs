@@ -1,5 +1,6 @@
 //! The boring part that makes it an actual terminal.
 use crate::pictures::{Piece, Pictures, Shown, Splitter};
+use crate::nest::DEEPEST;
 use crate::pty::Pty;
 use web_time::{Duration, Instant};
 
@@ -53,11 +54,25 @@ impl Repeats {
     }
 }
 
+/// Where the output comes from and the keys go.
+enum Line {
+    Shell(Pty, Splitter),
+    /// The terminal that we are in, which passes things on: what it has for us, and what we have for it.
+    Outer { inbox: Vec<Piece>, keys: Vec<u8>, size: Option<(u16, u16, (u32, u32))> },
+}
+
 pub struct Term {
     pub parser: vt100::Parser<Bells>,
-    pty: Pty,
+    line: Line,
+    /// How many of us are around this one, and how many are open further in.
+    pub level: usize,
+    below: usize,
+    /// Goes up whenever another one opens, and the output that is waiting for it.
+    pub visit: u32,
+    feed: Vec<Piece>,
+    /// Programs may open smaller ones of us.
+    nests: bool,
     repeats: Repeats,
-    splitter: Splitter,
     pictures: Pictures,
     /// Width and height of a character in pixels.
     cell: (u32, u32),
@@ -74,11 +89,26 @@ pub struct Term {
 
 impl Term {
     pub fn spawn(shell: &[String], rows: u16, cols: u16, cell: (u32, u32)) -> Result<Self, String> {
-        Ok(Term {
-            pty: Pty::spawn(shell, rows, cols, cell)?,
+        Ok(Self::new(Line::Shell(Pty::spawn(shell, rows, cols, cell)?, Splitter::default()), 0, rows, cols, cell))
+    }
+
+    /// One inside another.
+    pub fn inside(level: usize, rows: u16, cols: u16, cell: (u32, u32)) -> Self {
+        let line = Line::Outer { inbox: vec![], keys: vec![], size: Some((rows, cols, cell)) };
+        Term { nests: true, ..Self::new(line, level, rows, cols, cell) }
+    }
+
+    fn new(line: Line, level: usize, rows: u16, cols: u16, cell: (u32, u32)) -> Self {
+        Term {
+            line,
+            level,
+            below: 0,
+            visit: 0,
+            feed: vec![],
+            // On a PC, `trtx --kitty` does this, and does it properly.
+            nests: cfg!(target_arch = "wasm32"),
             parser: vt100::Parser::new_with_callbacks(rows, cols, 5000, Bells::default()),
             repeats: Repeats::default(),
-            splitter: Splitter::default(),
             pictures: Pictures::default(),
             cell,
             tail: vec![],
@@ -87,11 +117,97 @@ impl Term {
             last_output: Instant::now(),
             resized: None,
             pending: None,
-        })
+        }
+    }
+
+    pub fn allow_nests(&mut self) {
+        self.nests = true;
     }
 
     pub fn write(&mut self, b: &[u8]) {
-        self.pty.write(b);
+        match &mut self.line {
+            Line::Shell(pty, _) => pty.write(b),
+            Line::Outer { keys, .. } => keys.extend_from_slice(b),
+        }
+    }
+
+    /// Tell programs how big the screen is, unless they are in a smaller one.
+    fn fit(&mut self) {
+        if self.nested() {
+            return;
+        }
+        match &mut self.line {
+            Line::Shell(pty, _) => pty.resize(self.rows, self.cols, self.cell),
+            Line::Outer { size, .. } => *size = Some((self.rows, self.cols, self.cell)),
+        }
+    }
+
+    /// Whether the screen belongs to a smaller one of us.
+    pub fn nested(&self) -> bool {
+        self.below > 0 && self.level < DEEPEST
+    }
+
+    pub fn take_feed(&mut self) -> Vec<Piece> {
+        std::mem::take(&mut self.feed)
+    }
+
+    pub fn feed(&mut self, pieces: Vec<Piece>) {
+        if let Line::Outer { inbox, .. } = &mut self.line {
+            inbox.extend(pieces);
+        }
+    }
+
+    /// Pass on what the one inside us has to say to the shell.
+    pub fn relay(&mut self, inner: &mut Term) {
+        let Line::Outer { keys, size, .. } = &mut inner.line else { return };
+        let (keys, size) = (std::mem::take(keys), size.take());
+        if !keys.is_empty() {
+            self.write(&keys);
+        }
+        if let Some((r, c, cell)) = size {
+            match &mut self.line {
+                Line::Shell(pty, _) => pty.resize(r, c, cell),
+                Line::Outer { size, .. } => *size = Some((r, c, cell)),
+            }
+        }
+    }
+
+    /// Width and height of a character in pixels.
+    pub fn cell(&self) -> (u32, u32) {
+        self.cell
+    }
+
+    pub fn pixels(&self) -> (u32, u32) {
+        (self.cell.0 * self.cols as u32, self.cell.1 * self.rows as u32)
+    }
+
+    /// Returns what is for us, if anything.
+    fn sort(&mut self, p: Piece) -> Option<Piece> {
+        let was = self.nested();
+        match p {
+            Piece::Open | Piece::Close | Piece::Home if !self.nests => return None,
+            Piece::Open => self.below += 1,
+            Piece::Close => self.below = self.below.saturating_sub(1),
+            Piece::Home => self.below = 0,
+            _ if !was => return Some(p),
+            _ => {}
+        }
+        match (was, self.nested()) {
+            (false, true) => {
+                self.visit += 1;
+                self.feed.clear();
+                // Like any program that wants the whole screen.
+                self.parser.process(b"\x1b[?1049h\x1b[?25l\x1b[2J");
+            }
+            (true, false) => {
+                self.feed.clear();
+                self.parser.process(b"\x1b[?25h\x1b[?1049l");
+                self.fit();
+            }
+            (true, true) => self.feed.push(p),
+            (false, false) => {}
+        }
+        None
     }
 
     /// Put text on the screen, and answer any questions in it.
@@ -132,11 +248,19 @@ impl Term {
         let mut any = false;
         // Bounded so `yes` cannot freeze the dinosaur.
         for _ in 0..64 {
-            let Some(chunk) = self.pending.take().or_else(|| self.pty.read()) else { break };
+            let pieces = match &mut self.line {
+                Line::Shell(pty, splitter) => {
+                    let Some(chunk) = self.pending.take().or_else(|| pty.read()) else { break };
+                    splitter.split(&chunk)
+                }
+                Line::Outer { inbox, .. } if inbox.is_empty() => break,
+                Line::Outer { inbox, .. } => std::mem::take(inbox),
+            };
             any = true;
             self.last_output = Instant::now();
             // In order, as programs find out what we can do by what gets answered first.
-            for piece in self.splitter.split(&chunk) {
+            for piece in pieces {
+                let Some(piece) = self.sort(piece) else { continue };
                 match piece {
                     Piece::Text(t) => self.print(&t),
                     Piece::Command(c) => {
@@ -144,20 +268,26 @@ impl Term {
                             self.write(&reply);
                         }
                     }
+                    Piece::Open | Piece::Close | Piece::Home => {}
                 }
             }
         }
         // Once both the window drag and the output have gone quiet, trust the console.
         let quiet = Duration::from_millis(120);
         if self.resized.is_some_and(|t| t.elapsed() > quiet) && self.last_output.elapsed() > quiet {
-            if cfg!(target_arch = "wasm32") || self.parser.screen().alternate_screen() {
+            let alt = self.parser.screen().alternate_screen();
+            let Line::Shell(pty, _) = &mut self.line else {
+                self.resized = None;
+                return any;
+            };
+            if cfg!(target_arch = "wasm32") || alt {
                 self.resized = None;
             } else {
-                let paint = self.pty.snapshot();
+                let paint = pty.snapshot();
                 // Anything printed meanwhile may be in the snapshot and in the pipe. Applying both
                 // would duplicate it, so give the pipe a moment to catch up and retry if it moved.
                 std::thread::sleep(Duration::from_millis(30));
-                self.pending = self.pty.read();
+                self.pending = pty.read();
                 if self.pending.is_none() {
                     self.resized = None;
                     if let Some(p) = paint {
@@ -181,24 +311,30 @@ impl Term {
             self.resized = Some(Instant::now());
             (self.rows, self.cols) = (rows, cols);
             self.parser.screen_mut().set_size(rows, cols);
-            self.pty.resize(rows, cols, self.cell);
+            self.fit();
         }
     }
 
     /// The pictures on the screen, or in the part that is scrolled to.
     pub fn shown(&self) -> Vec<Shown> {
+        if self.nested() {
+            return vec![Shown::inner(self.rows, self.cols)];
+        }
         self.pictures.shown(self.parser.screen())
     }
 
     pub fn set_cell(&mut self, cell: (u32, u32)) {
         if cell != self.cell {
             self.cell = cell;
-            self.pty.resize(self.rows, self.cols, cell);
+            self.fit();
         }
     }
 
     pub fn exited(&mut self) -> bool {
-        self.pty.exited()
+        match &mut self.line {
+            Line::Shell(pty, _) => pty.exited(),
+            Line::Outer { .. } => false,
+        }
     }
 }
 

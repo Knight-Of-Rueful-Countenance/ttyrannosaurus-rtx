@@ -330,18 +330,18 @@ fn civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
 }
 
-/// On the web there is one save, and it has no path worth mentioning.
+/// On the web, the path is the name of something the page remembers.
 #[cfg(target_arch = "wasm32")]
 pub fn default_path() -> Option<PathBuf> {
     Some("save".into())
 }
 #[cfg(target_arch = "wasm32")]
-fn read(_: &std::path::Path) -> Option<String> {
-    crate::web::load_save()
+fn read(p: &std::path::Path) -> Option<String> {
+    crate::web::load_save(&p.to_string_lossy())
 }
 #[cfg(target_arch = "wasm32")]
-fn write(_: &std::path::Path, text: &str) {
-    crate::web::store_save(text);
+fn write(p: &std::path::Path, text: &str) {
+    crate::web::store_save(&p.to_string_lossy(), text);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -392,6 +392,10 @@ impl Meta {
         }
         m.path = path;
         m
+    }
+
+    pub fn path(&self) -> Option<&PathBuf> {
+        self.path.as_ref()
     }
 
     /// Unknown or mangled lines are ignored, so old and hand-edited saves still load.
