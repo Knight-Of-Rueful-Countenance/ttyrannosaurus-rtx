@@ -18,6 +18,7 @@
 //!   film <file.mkv>  from here on, record 60 frames a second at near-lossless quality, and the sound effects as
 //!                    <file.mkv>.wav. Needs ffmpeg, or TRTX_FFMPEG=<path to it>
 //!   cut              stop recording
+//!   judge            pick the quality by timing the GPU, as a window does when it opens
 //!   bench <frames>   print average frame time at the current quality
 //!   expect <text>    fail unless the screen contains text
 //!   once <line>      fail unless exactly one screen line equals this
@@ -82,7 +83,9 @@ pub fn run(o: Opts) -> Result<(), String> {
     let mut gpu = pollster::block_on(Gpu::new(&adapter, Offscreen::FORMAT))?;
     println!("adapter: {} ({:?}, {:?})", gpu.info.name, gpu.info.device_type, gpu.info.backend);
     let mut core = Core::new(&o, w, h)?;
-    core.quality = o.quality.unwrap_or_else(|| default_quality(&gpu.info));
+    if !core.picked {
+        core.quality = default_quality(&gpu.info);
+    }
     println!("grid: {}x{}", core.term.cols, core.term.rows);
     let screen = Offscreen::new(&gpu, w, h);
 
@@ -222,6 +225,11 @@ pub fn run(o: Opts) -> Result<(), String> {
                 }
                 image::save_buffer(file, &px, w, h, image::ColorType::Rgba8).map_err(|e| e.to_string())?;
                 println!("saved {file}");
+            }
+            "judge" => {
+                let t = Instant::now();
+                core.quality = crate::judge::measure(&mut core, &mut gpu, w, h, QUALITY.len() - 1);
+                println!("judged {} in {} ms", QUALITY[core.quality].name, t.elapsed().as_millis());
             }
             "bench" => {
                 let n: u32 = arg.parse().map_err(|_| bad())?;

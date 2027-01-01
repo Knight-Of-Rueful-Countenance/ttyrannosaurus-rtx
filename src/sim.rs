@@ -1448,6 +1448,25 @@ impl Sim {
         }
     }
 
+    /// A screen full of letters, to see how the GPU copes. Much more work than an empty one.
+    pub fn rehearsal(&mut self, lib: &mut Library) -> Vec<Vec<Instance>> {
+        let glyphs: Vec<u32> = "TYRANNOSAURUS".chars().filter_map(|c| lib.glyph(c)).collect();
+        let mut out = vec![vec![]; lib.meshes.len()];
+        for i in 0..self.rows * self.cols {
+            let Some(m) = glyphs.get(i % glyphs.len().max(1)) else { break };
+            out[*m as usize].push(Instance {
+                pos: self.home(i / self.cols, i % self.cols).into(),
+                mat: self.material as f32,
+                rot: Quat::IDENTITY.into(),
+                scale: [1.0; 3],
+                seed: 0.5,
+                color: [0.7; 3],
+                glow: 0.14,
+            });
+        }
+        out
+    }
+
     pub fn instances(&mut self, lib: &mut Library) -> Vec<Vec<Instance>> {
         let mut out: Vec<Vec<Instance>> = vec![vec![]; lib.meshes.len()];
         let mat = self.material as f32;

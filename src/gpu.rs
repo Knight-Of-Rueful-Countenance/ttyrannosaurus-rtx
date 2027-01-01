@@ -73,6 +73,7 @@ pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub info: wgpu::AdapterInfo,
+    format: wgpu::TextureFormat,
     bg0: wgpu::BindGroup,
     ubuf: wgpu::Buffer,
     vbuf: wgpu::Buffer,
@@ -252,10 +253,26 @@ impl Gpu {
             ibuf: buffer(&device, 0, wgpu::BufferUsages::INDEX),
             inst: buffer(&device, 0, wgpu::BufferUsages::VERTEX),
             info,
+            format: out,
             uploaded: 0,
             targets: None,
             device, queue, bg0, ubuf, mesh_p, light_p, bright_p, h_p, v_p, post_p, l_light, l_tex, samp, near,
         })
+    }
+
+    /// Somewhere to draw what nobody will see.
+    pub fn scratch(&self, w: u32, h: u32) -> wgpu::TextureView {
+        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        tex.create_view(&Default::default())
     }
 
     fn make_targets(&self, w: u32, h: u32, qi: usize) -> Targets {

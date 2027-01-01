@@ -513,7 +513,7 @@ mod host {
     use crate::gpu::{Gpu, Offscreen, QUALITY};
     use crate::kitty;
     use crate::sim::Action;
-    use crate::{default_quality, fps_joke, grid, Core, Opts, Ui};
+    use crate::{default_quality, fps_joke, grid, judge, Core, Opts, Ui};
     use std::fs::File;
     use std::io::Write;
     use std::sync::mpsc::Receiver;
@@ -682,7 +682,9 @@ mod host {
         // Konsole drops the old picture when a new one covers it, instead of drawing on top.
         let whole = ["KONSOLE_VERSION", "TRTX_SIXEL_WHOLE"].iter().any(|v| std::env::var_os(v).is_some());
         let mut core = Core::new(&o, w, h)?;
-        core.quality = o.quality.unwrap_or_else(|| default_quality(&gpu.info));
+        if !core.picked {
+            core.quality = default_quality(&gpu.info);
+        }
         core.sim.in_tab = true;
         core.sim.popup("TTYRANNOSAURUS RTX", [0.2, 1.0, 0.35]);
         let mut screen = Offscreen::new(&gpu, w, h);
@@ -723,6 +725,9 @@ mod host {
             core.sim.hud = format!("{} {fps:.0} FPS {route} {} KB {}", QUALITY[core.quality].name, sent / 1024, fps_joke(fps));
             core.sim.add_meta_hud();
             core.tick(dt);
+            if judge::review(&mut core, &mut gpu, (w, h), dt, fps) {
+                (last, fps) = (Instant::now(), 60.0);
+            }
 
             let t0 = Instant::now();
             let inst = core.sim.instances(&mut core.lib);

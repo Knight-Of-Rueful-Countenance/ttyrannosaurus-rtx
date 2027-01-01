@@ -17,8 +17,9 @@ Wayland and needs a Vulkan or OpenGL driver.
 
 The shell is real. `rm` really deletes files. The meteor is extra.
 
-    trtx                      # PowerShell (your own shell on Linux), quality judged by your GPU
+    trtx                      # PowerShell (your own shell on Linux), your GPU is timed to pick a quality
     trtx --quality 4          # 5090 mode
+    trtx --quality auto       # forget the quality you picked from the menu, and time the GPU again
     trtx -- cmd.exe           # some other shell
 
 Or build it with [Rust](https://rustup.rs): `cargo run --release`, with any options after `--`.
@@ -105,7 +106,7 @@ All of it is decoration: effects react to what is on screen and never change wha
 - Calm mode hides all of it.
 
 Progress lives in `%APPDATA%\TTYrannosaurusRTX\save.txt`, or `~/.local/share/TTYrannosaurusRTX/save.txt` on Linux:
-counters and unlocks, never commands.
+counters, unlocks and how your GPU did, never commands.
 The dinosaur's day counts are in there too.
 With two windows open, the last one to save wins.
 

@@ -1,6 +1,7 @@
 //! Player retention. There is no real money here and there never will be: Amber is earned by
 //! typing, and the only things ever saved are counters and unlocks, never commands.
 use crate::audio::Sfx;
+use crate::gpu::QUALITY;
 use crate::league;
 use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
@@ -279,6 +280,10 @@ pub struct Meta {
     pub reports: u32,
     /// Starter packs bought. Most people would need one.
     pub packs: u32,
+    /// The quality the user chose, if they did.
+    pub picked: Option<usize>,
+    /// Otherwise, the quality that each GPU could manage at each window size. Newest last.
+    judged: Vec<(usize, (u32, u32), String)>,
     /// Days since each of the HABITS, for guilt.
     pub since: [u32; HABITS.len()],
     /// Days between the last visit and this one, if it was more than a night. Not saved.
@@ -361,6 +366,19 @@ pub fn default_path() -> Option<PathBuf> {
     Some(base.join("TTYrannosaurusRTX").join("save.txt"))
 }
 
+fn judgment(v: &str) -> Option<(usize, (u32, u32), String)> {
+    let mut p = v.splitn(4, ',');
+    let mut n = || p.next()?.parse::<u32>().ok();
+    let (q, w, h) = (n()? as usize, n()?, n()?);
+    (q < QUALITY.len()).then_some((q, (w, h), p.next()?.into()))
+}
+
+/// Close enough to be the same amount of work.
+pub fn alike(a: (u32, u32), b: (u32, u32)) -> bool {
+    let r = (a.0 as f32 * a.1 as f32) / (b.0 as f32 * b.1 as f32).max(1.0);
+    (0.8..=1.25).contains(&r)
+}
+
 impl Meta {
     pub fn load(path: Option<PathBuf>) -> Self {
         let seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
@@ -410,6 +428,8 @@ impl Meta {
                 "league" => self.league = (small.unwrap_or(0) as usize).min(league::LEAGUES.len() - 1),
                 "reports" => self.reports = small.unwrap_or(0).min(league::MAX_REPORTS),
                 "packs" => self.packs = small.unwrap_or(0),
+                "picked" => self.picked = small.map(|q| q as usize).filter(|q| *q < QUALITY.len()),
+                "judged" => self.judged.extend(judgment(v)),
                 "material" => self.material = small.unwrap_or(0) as usize,
                 _ => {
                     let q = k.split_once('.').and_then(|(a, i)| Some((a, i.parse::<usize>().ok().filter(|i| *i < 7)?)));
@@ -463,11 +483,40 @@ impl Meta {
             s += &format!("count.{i}={}\nlevel.{i}={}\nup.{i}={}\n", self.counts[i], self.levels[i], self.ups[i]);
         }
         s += &format!("week={}\nweek_xp={}\nleague={}\nreports={}\n", self.week, self.week_xp, self.league, self.reports);
+        if let Some(q) = self.picked {
+            s += &format!("picked={q}\n");
+        }
+        for (q, (w, h), gpu) in &self.judged {
+            s += &format!("judged={q},{w},{h},{gpu}\n");
+        }
         for (i, n) in self.since.iter().enumerate() {
             s += &format!("since.{i}={n}\n");
         }
         s += &format!("packs={}\nclicks={}\ntutorial={}\nhints={}\nfound={}\n", self.packs, self.clicks, self.tutorial, self.hints, self.found);
         s
+    }
+
+    pub fn pick_quality(&mut self, q: usize) {
+        self.picked = Some(q);
+        self.dirty = true;
+    }
+
+    pub fn forget_quality(&mut self) {
+        self.picked = None;
+        self.judged.clear();
+        self.dirty = true;
+    }
+
+    /// How this GPU did before, in a window of about this size.
+    pub fn judged(&self, gpu: &str, size: (u32, u32)) -> Option<usize> {
+        self.judged.iter().rev().find(|j| j.2 == gpu && alike(j.1, size)).map(|j| j.0)
+    }
+
+    pub fn judge(&mut self, gpu: &str, size: (u32, u32), q: usize) {
+        self.judged.push((q, size, gpu.into()));
+        let extra = self.judged.len().saturating_sub(8);
+        self.judged.drain(..extra);
+        self.dirty = true;
     }
 
     pub fn save(&mut self) {
@@ -1077,6 +1126,8 @@ mod tests {
         m.equip(8);
         m.bump(Stat::VimEscapes);
         m.lost = Some(3);
+        m.pick_quality(3);
+        m.judge("Iris, \"Xe\" = Graphics", (1280, 760), 1);
         let text = m.serialize();
         let mut n = Meta::default();
         n.parse(&text);
@@ -1085,6 +1136,24 @@ mod tests {
         g.parse("amber=lots\nlevel.99=4\nlevel.0=4000000\nrex=COMIC SANS\ncomic=1\nmaterial=7\n???\n=\n");
         assert_eq!((g.amber, g.rex, g.comic, g.material), (7, None, false, 0));
         g.target(0); // must not overflow the shift
+    }
+
+    #[test]
+    fn judgments_are_per_gpu_and_size() {
+        let mut m = Meta::default();
+        m.judge("A", (1000, 1000), 1);
+        m.judge("A", (2000, 1000), 0);
+        m.judge("A", (1000, 1000), 2);
+        let mut n = Meta::default();
+        n.parse(&(m.serialize() + "judged=9,1,1,A\njudged=1,1\njudged=\npicked=5\n"));
+        assert_eq!((n.judged.len(), n.picked), (3, None));
+        assert_eq!(n.judged("A", (1000, 1100)), Some(2), "the latest wins");
+        assert_eq!(n.judged("A", (2000, 1000)), Some(0));
+        assert_eq!((n.judged("A", (4000, 2000)), n.judged("B", (1000, 1000))), (None, None));
+        (1..30).for_each(|i| n.judge("C", (100 * i, 100 * i), 1));
+        assert_eq!(n.judged.len(), 8);
+        n.forget_quality();
+        assert_eq!(n.judged("C", (2900, 2900)), None);
     }
 
     #[test]

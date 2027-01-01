@@ -8,6 +8,8 @@ mod gpu;
 #[cfg(not(target_arch = "wasm32"))]
 mod headless;
 #[cfg(not(target_arch = "wasm32"))]
+mod judge;
+#[cfg(not(target_arch = "wasm32"))]
 mod kitty;
 mod league;
 mod mesh;
@@ -46,7 +48,8 @@ const HELP: &str = "TTYrannosaurus RTX - a terminal emulator where every charact
 
 usage: trtx [options] [-- shell args...]
 
-  --quality <0-4>    0 POTATO, 1 GAMER, 2 RTX ON, 3 RTX ONNER, 4 5090 (default: judged by your GPU)
+  --quality <0-4>    0 POTATO, 1 GAMER, 2 RTX ON, 3 RTX ONNER, 4 5090. By default your GPU is timed, and
+                     what you pick from the menu is remembered. auto forgets both and starts over
   --rtx-off          same as --quality 0, for cowards
   --material <0-4>   0 chrome, 1 gold, 2 glass, 3 meat, 4 sensible matte
   --calm             no animations; an almost defensible terminal
@@ -69,6 +72,8 @@ keys: Ctrl+Shift+Space opens a menu of everything. Ctrl +/- resizes text. Ctrl+S
 
 pub struct Opts {
     quality: Option<usize>,
+    /// Forget what the user picked and how the GPU did.
+    rejudge: bool,
     material: Option<usize>,
     save: Option<String>,
     calm: bool,
@@ -87,6 +92,7 @@ pub struct Opts {
 fn parse_args() -> Result<Opts, String> {
     let mut o = Opts {
         quality: None,
+        rejudge: false,
         material: None,
         save: None,
         calm: false,
@@ -113,7 +119,11 @@ fn parse_args() -> Result<Opts, String> {
                 println!("  X  close whatever is in the way");
                 std::process::exit(0);
             }
-            "--quality" => o.quality = Some(idx(val()?)?),
+            "--quality" => {
+                let v = val()?;
+                o.rejudge = v == "auto";
+                o.quality = if o.rejudge { None } else { Some(idx(v).map_err(|_| "--quality expects 0-4 or auto")?) };
+            }
             "--rtx-off" => o.quality = Some(0),
             "--material" => o.material = Some(idx(val()?)?),
             "--calm" => o.calm = true,
@@ -157,6 +167,10 @@ pub struct Core {
     pub audio: Audio,
     pub scroll: usize,
     pub quality: usize,
+    #[cfg(not(target_arch = "wasm32"))]
+    judge: judge::Judge,
+    /// The user chose the quality, so leave it.
+    picked: bool,
     dirty: bool,
     /// What was on the line when the current command was started.
     prompt: Option<String>,
@@ -209,8 +223,12 @@ impl Core {
             sim.material = m;
         }
         sim.calm = o.calm;
+        if o.rejudge {
+            sim.meta.forget_quality();
+        }
+        let quality = o.quality.or(sim.meta.picked);
         let audio = if o.script.is_some() { Audio::silent() } else { Audio::new(o.mute, o.music) };
-        Ok(Core { term: Term::spawn(&o.shell, rows, cols)?, sim, lib, audio, scroll: 0, quality: 0, dirty: true, prompt: None, clipboard: Default::default(), selection: None, dragging: false, clicked: None })
+        Ok(Core { term: Term::spawn(&o.shell, rows, cols)?, sim, lib, audio, scroll: 0, quality: quality.unwrap_or(0), #[cfg(not(target_arch = "wasm32"))] judge: Default::default(), picked: quality.is_some(), dirty: true, prompt: None, clipboard: Default::default(), selection: None, dragging: false, clicked: None })
     }
 
     /// Line under the cursor, i.e. what is about to be executed, and the part of it before the cursor.
@@ -278,6 +296,11 @@ impl Core {
             Action::Earthquake => sim.earthquake(1.5),
             Action::Quality => {
                 self.quality = (self.quality + 1) % QUALITY.len();
+                self.picked = true;
+                // A web page that is too slow to use has no --quality to get out of it.
+                if !cfg!(target_arch = "wasm32") {
+                    sim.meta.pick_quality(self.quality);
+                }
                 sim.popup(QUALITY[self.quality].name, [1.0, 0.7, 0.1]);
             }
             Action::Letters => {
@@ -610,10 +633,11 @@ impl Win {
             desired_maximum_frame_latency: 1,
         };
         surface.configure(&gpu.device, &cfg);
-        let quality = opts.quality.unwrap_or_else(|| default_quality(&gpu.info));
         let cell = opts.cell * window.scale_factor() as f32;
         let mut core = Core::new(&Opts { cell, ..opts }, cfg.width, cfg.height)?;
-        core.quality = quality;
+        if !core.picked {
+            core.quality = default_quality(&gpu.info);
+        }
         // Browsers keep most of Ctrl+Shift for themselves, just like terminals do.
         core.sim.in_tab = cfg!(target_arch = "wasm32");
         core.sim.popup("TTYRANNOSAURUS RTX", [0.2, 1.0, 0.35]);
@@ -747,9 +771,13 @@ impl App {
             std::thread::sleep(Duration::from_millis(50));
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if judge::review(&mut w.core, &mut w.gpu, (w.cfg.width, w.cfg.height), dt, self.fps) {
+            (self.last, self.fps) = (Instant::now(), 60.0);
+        }
         self.slow = if self.fps < 20.0 && w.core.quality > 0 { self.slow + dt } else { 0.0 };
         // Browsers will not say what the GPU is, so start in the middle and find out.
-        if cfg!(target_arch = "wasm32") && self.slow > 2.5 {
+        if cfg!(target_arch = "wasm32") && !w.core.picked && self.slow > 2.5 {
             (w.core.quality, self.slow, self.fps) = (w.core.quality - 1, 0.0, 30.0);
             w.core.sim.popup(QUALITY[w.core.quality].name, [1.0, 0.7, 0.1]);
         }
@@ -827,7 +855,7 @@ fn shortcut(code: KeyCode) -> Option<Action> {
 }
 
 fn blank() -> Opts {
-    Opts { quality: None, material: None, save: None, calm: false, mute: false, music: true, font: None, cell: 26.0, script: None, sixel: false, kitty: false, size: (1, 1), shell: vec![] }
+    Opts { quality: None, rejudge: false, material: None, save: None, calm: false, mute: false, music: true, font: None, cell: 26.0, script: None, sixel: false, kitty: false, size: (1, 1), shell: vec![] }
 }
 
 /// Translate a key press into what terminals have agreed to pretend keys look like.
