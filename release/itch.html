@@ -33,20 +33,21 @@
 <p>The browser version comes with its own little Linux installation, running on a pretend PC. It can't touch the files on your actual computer, so feel free to type <code>rm -rf /</code> and watch the world end. Reload the page and you get a fresh installation.</p>
 
 <ul>
-<li><strong>Things to try:</strong> <code>clear</code>, <code>invaders</code>, <code>htop</code>, <code>apt list</code>, and deliberately spelling <code>ls</code> wrong</li>
+<li><strong>Things to try:</strong> <code>clear</code>, <code>invaders</code>, <code>htop</code>, <code>apt list</code>, <code>trtx</code>, and deliberately spelling <code>ls</code> wrong</li>
+<li><strong>Yes, <code>trtx</code> runs it inside itself.</strong> Up to six levels deep, each with its own dinosaur and its own cookie. <code>exit</code> gets you back out</li>
 <li><strong>Someone has pushed an asteroid.</strong> The dinosaurs need your help. <code>cd extinction</code> and then <code>git push --force</code>. No pressure</li>
 <li><strong>Your home folder and dinosaurs are saved</strong> in that browser, even after you leave. Clear your browser data and they're gone, though. <code>factory-reset</code> restores the original files</li>
 <li><strong>Bring your own files.</strong> Drag them onto the page or type <code>upload</code>. Use <code>download</code> to get them back. They never leave your computer</li>
 <li><strong>Yes, it works on phones.</strong> Tap the terminal to bring up the keyboard and swipe to scroll. I've only tested it on a Samsung, so your mileage may vary. Let me know how it goes</li>
 <li><strong>Press F1</strong> to open the menu. From there, S makes everything quiet, and A activates calm mode for when you need to pretend you're doing something sensible</li>
-<li>The download is about 10 MB. Some browsers take up to 20 seconds to get everything running the first time</li>
+<li>The download is about 11 MB. Some browsers take up to 20 seconds to get everything running the first time</li>
 </ul>
 
 <h2>Before you download it</h2>
 
 <ul>
 <li><strong>This is where things get serious.</strong> The downloaded version uses your actual shell and actual files. <code>rm</code> really does delete things. It just happens to summon a meteor while doing it</li>
-<li>On Windows 10 or 11, unzip the download and run <code>trtx.exe</code>. No installation needed</li>
+<li>On Windows 10 or 11, unzip the download and run <code>trtx.exe</code>. No installation needed. Keep the other files next to it, or it can't show pictures</li>
 <li>The Linux version is still a beta. Unpack it and run <code>./trtx</code></li>
 <li>It'll run on an ordinary laptop in POTATO mode. There's also 5090 mode, if you feel like making your graphics card question its life choices</li>
 <li>Windows might complain about the download because the executable isn't signed. If you're happy to proceed, choose "More info" and then "Run anyway"</li>
@@ -58,7 +59,9 @@
 
 <h2>It also runs inside your other terminal</h2>
 
-<p>If you run it with <code>--sixel</code>, it'll draw itself inside a Windows Terminal tab, or a Linux terminal with sixel support, such as Konsole (experimental).</p>
+<p>If you run it with <code>--sixel</code>, it'll draw itself inside a Windows Terminal tab, or a Linux terminal with sixel support, such as Konsole (experimental). Ghostty and kitty users can use <code>--kitty</code>, which has more colours and is faster.</p>
+
+<p>It also works inside itself. Please don't ask why.</p>
 
 <p>Every frame is basically a picture printed as text, running at up to an <strong>extremely high 30 frames per second</strong>. Go fullscreen and you can enjoy a more cinematic 15. The human eye can't perceive how questionable this is.</p>
 

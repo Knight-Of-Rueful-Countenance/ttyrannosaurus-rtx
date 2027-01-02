@@ -12,6 +12,7 @@
 1. Raise `version` in `Cargo.toml` and run `cargo test`, which updates `Cargo.lock` too. Commit and push.
 2. Check the zip: `powershell -ExecutionPolicy Bypass -File tools\package.ps1`. It lands in `target\dist`.
    For Linux, run `bash tools/package.sh` on Linux or in WSL.
+   For the web, `node web/build.mjs`. If anything in `web/linux` changed: `sh web/linux/build.sh` before it, and again with `--source`.
 3. Tag it with the same version and push the tag: `git tag v0.0.67`, then `git push origin v0.0.67`.
 4. GitHub Actions tests, builds and leaves a **draft** release. Do not make the release by hand first. The "Source code" files are GitHub's own and cannot be removed. Download its zip and `.tar.gz`, play them, then publish.
    Paste in `release/notes-<version>.md`, and add `trtx-web.zip` and `trtx-web-linux-source.tar` before publishing.

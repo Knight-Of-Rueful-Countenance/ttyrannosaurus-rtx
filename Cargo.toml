@@ -1,6 +1,6 @@
 [package]
 name = "ttyrannosaurus-rtx"
-version = "0.0.68"
+version = "0.0.69"
 edition = "2021"
 description = "A terminal emulator where every character is a 3D object. Nobody asked for this."
 license = "MIT"

@@ -24,7 +24,7 @@ SAVES     ~/.local/share/TTYrannosaurusRTX/save.txt holds counters and
           unlocks, never your commands. To uninstall, delete that folder
           and this one.
 
-BUGS      This is the first Linux version. If something breaks, please say
+BUGS      The Linux version is a beta. If something breaks, please say
           which distro, desktop and graphics card you have.
 
 https://github.com/Knight-Of-Rueful-Countenance/ttyrannosaurus-rtx

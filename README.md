@@ -133,7 +133,7 @@ With two windows open, the last one to save wins.
   `--export-music out.wav` saves it.
 - `cargo test` checks the odds, pity, streaks, saves and economy, including that the top shelf takes
   a perfect player months.
-- No mouse reporting or IME input.
+- No IME input.
 - `--script file.txt` runs a windowless session and saves PNGs; commands are listed in `src/headless.rs`.
 
 ## Licence
