@@ -8,7 +8,7 @@ It can show pictures now, and run inside itself. Nobody asked for the second one
 - **It runs inside itself.** Run `trtx --sixel` or `trtx --kitty` inside TTYrannosaurus RTX. In the browser, type `trtx`, up to
   six levels deep. You can click the inner cookies.
 - **`--kitty`**, for running it inside Ghostty or kitty: every colour instead of 256, and faster than `--sixel`. Linux, experimental.
-- **The graphics quality picks itself.** Your GPU is timed at the first start and when the window changes size. What you pick from the
+- **The graphics quality picks itself.** In the downloads, your GPU is timed at the first start and when the window changes size. What you pick from the
   menu is remembered, and `--quality auto` starts over.
 - **Programs can use the mouse**, such as `htop`. Hold Shift to select text there.
 
@@ -23,8 +23,8 @@ It can show pictures now, and run inside itself. Nobody asked for the second one
 - The Windows zip has two new files, `conpty.dll` and `OpenConsole.exe`. They are a newer Windows console, by Microsoft, and have
   to stay next to `trtx.exe`. Without them everything works except pictures.
 - On Windows, kitty pictures disappear when you resize the window. Sixel ones stay.
-- Tried on Windows 11, Bazzite Linux, and in Edge and Firefox. Not tried: Windows 10, Safari, Macs and iPhones. `trtx` inside
-  `trtx` has not been tried on a phone.
+- Tried on Windows 11, Bazzite Linux, and in Edge and Firefox. `trtx` inside `trtx` runs at
+  60 fps on a phone, six levels deep. Not tried: Windows 10, Safari, Macs and iPhones.
 
 ## Downloads
 
